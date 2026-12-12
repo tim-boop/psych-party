@@ -68,8 +68,9 @@ const FALLBACK_PROMPTS = [
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 
-let defaultPrompts = FALLBACK_PROMPTS;
-let prompts = [];
+let defaultDeck = [];
+let categories = [];
+let selected = new Set();
 let deckOpen = false;
 let draft = '';
 let uiKey = '';
@@ -153,6 +154,31 @@ async function keepAwake() {
   try {
     if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
   } catch { /* denied or unsupported; game still works */ }
+}
+
+/* ---------- question deck ---------- */
+
+function normalizeDeck(data) {
+  if (!Array.isArray(data)) return [];
+  if (data.every((x) => typeof x === 'string')) {
+    const list = data.filter((p) => typeof p === 'string' && p.trim());
+    return list.length ? [{ name: 'Questions', prompts: list }] : [];
+  }
+  return data
+    .filter((c) => c && Array.isArray(c.prompts))
+    .map((c) => ({
+      name: String(c.name || 'Other'),
+      prompts: c.prompts.filter((p) => typeof p === 'string' && p.trim()),
+    }))
+    .filter((c) => c.prompts.length);
+}
+
+function allPrompts() {
+  return categories.flatMap((c) => c.prompts);
+}
+
+function persistSelection() {
+  save('psych.selected', [...selected]);
 }
 
 /* ---------- relay transport ---------- */
@@ -340,6 +366,7 @@ function buildHome() {
         <span>Rounds</span>
         <div class="segment">${roundsSegmentHtml(createRounds, 'pickRounds')}</div>
       </div>
+      <button class="btn small" data-act="picker">Choose questions · ${selected.size}</button>
       <button class="btn" data-act="create">Create a game</button>
     </div>
     <details class="rules">
@@ -364,9 +391,9 @@ function roundsSegmentHtml(selected, action) {
 function deckEditorHtml() {
   return `
   <details class="rules deck" ${deckOpen ? 'open' : ''}>
-    <summary>Question deck <span class="count">${prompts.length}</span></summary>
+    <summary>Question deck <span class="count">${allPrompts().length}</span></summary>
     <p class="fine">One prompt per line. Use {player} for the subject's name.</p>
-    <textarea id="deckText" rows="8" spellcheck="false">${esc(prompts.join('\n'))}</textarea>
+    <textarea id="deckText" rows="8" spellcheck="false">${esc(allPrompts().join('\n'))}</textarea>
     <div class="row">
       <button class="btn" data-act="saveDeck">Save deck</button>
       <button class="btn ghost" data-act="resetDeck">Reset</button>
@@ -505,6 +532,93 @@ function buildFinal(v) {
       ? '<button class="btn primary" data-act="again">Play again</button>'
       : '<p class="fine center">Waiting for the host…</p>'}
   </div>`;
+}
+
+/* ---------- question picker ---------- */
+
+function showPicker() {
+  if (game || sess) return;
+  view = null;
+  uiKey = 'picker';
+  app.innerHTML = buildPicker();
+}
+
+function buildPicker() {
+  const total = allPrompts().length;
+  return `
+  <div class="screen">
+    <header class="hero picker-hero">
+      <h1>Choose questions</h1>
+      <p class="tag" id="pickSum">${selected.size} of ${total} selected</p>
+    </header>
+    <div class="picker-actions">
+      <button class="btn small" data-act="selectAll">Select all</button>
+      <button class="btn small" data-act="clearAll">Clear all</button>
+    </div>
+    <div class="picker-cats">
+      ${categories.map((c, ci) => {
+        const on = c.prompts.filter((p) => selected.has(p)).length;
+        return `
+        <section class="cat" data-ci="${ci}">
+          <button class="cat-head" data-act="toggleCat" data-ci="${ci}">
+            <span class="tick ${on === c.prompts.length && on > 0 ? 'on' : ''}"></span>
+            <span class="cat-name">${esc(c.name)}</span>
+            <span class="cat-count">${on}/${c.prompts.length}</span>
+          </button>
+          <ul class="qlist">
+            ${c.prompts.map((p, qi) => `
+              <li><button class="q-item ${selected.has(p) ? 'on' : ''}" data-act="toggleQ" data-ci="${ci}" data-qi="${qi}">
+                <span class="tick"></span>
+                <span class="q-text">${esc(p).replace(/\{player\}/g, '<span class="slot">player</span>')}</span>
+              </button></li>`).join('')}
+          </ul>
+        </section>`;
+      }).join('')}
+    </div>
+    <button class="btn primary" data-act="home">Done</button>
+  </div>`;
+}
+
+function updatePickerDom() {
+  const total = allPrompts().length;
+
+  for (const item of document.querySelectorAll('.q-item')) {
+    const text = categories[Number(item.dataset.ci)]?.prompts[Number(item.dataset.qi)];
+    item.classList.toggle('on', !!text && selected.has(text));
+  }
+
+  for (const cat of document.querySelectorAll('.cat')) {
+    const list = categories[Number(cat.dataset.ci)]?.prompts || [];
+    const on = list.filter((p) => selected.has(p)).length;
+    const count = cat.querySelector('.cat-count');
+    if (count) count.textContent = `${on}/${list.length}`;
+    const tick = cat.querySelector('.cat-head .tick');
+    if (tick) tick.classList.toggle('on', on === list.length && on > 0);
+  }
+
+  const sum = document.getElementById('pickSum');
+  if (sum) sum.textContent = `${selected.size} of ${total} selected`;
+}
+
+function toggleCategory(ci) {
+  const list = categories[ci]?.prompts || [];
+  if (!list.length) return;
+  const allOn = list.every((p) => selected.has(p));
+  for (const p of list) {
+    if (allOn) selected.delete(p);
+    else selected.add(p);
+  }
+  persistSelection();
+  updatePickerDom();
+}
+
+function toggleQuestion(ci, qi) {
+  const text = categories[ci]?.prompts[qi];
+  if (!text) return;
+  if (selected.has(text)) selected.delete(text);
+  else selected.add(text);
+  persistSelection();
+  updatePickerDom();
 }
 
 function showHome() {
@@ -725,6 +839,7 @@ function nextSubjectIndex() {
 function startGame() {
   const first = game.players.findIndex((p) => p.connected);
   if (first < 0 || connectedPlayers().length < 2) return toast('Need at least 2 players.');
+  if (!selected.size) return toast('Pick at least one question first.');
   game.round = 1;
   game.subjectIndex = first;
   game.answers = [];
@@ -845,11 +960,13 @@ function resetToLobby() {
 }
 
 function pickPrompt(subjectName) {
-  if (!prompts.length) prompts = defaultPrompts;
-  let pool = prompts.filter((p) => !game.usedPrompts.includes(p));
-  if (!pool.length) { game.usedPrompts = []; pool = prompts; }
-  const chosen = pool[Math.floor(Math.random() * pool.length)];
-  game.usedPrompts.push(chosen);
+  let pool = [...selected].filter((p) => !game.usedPrompts.includes(p));
+  if (!pool.length) {
+    game.usedPrompts = [];
+    pool = [...selected];
+  }
+  const chosen = pool[Math.floor(Math.random() * pool.length)] || '';
+  if (chosen) game.usedPrompts.push(chosen);
   return chosen.replace(/\{player\}/g, subjectName);
 }
 
@@ -1024,6 +1141,28 @@ async function act(name, ds) {
     case 'leave':
       showConfirm('Leave the game? You will lose your seat.', () => giveUp());
       break;
+    case 'picker':
+      showPicker();
+      break;
+    case 'home':
+      showHome();
+      break;
+    case 'selectAll':
+      selected = new Set(allPrompts());
+      persistSelection();
+      updatePickerDom();
+      break;
+    case 'clearAll':
+      selected = new Set();
+      persistSelection();
+      updatePickerDom();
+      break;
+    case 'toggleCat':
+      toggleCategory(Number(ds.ci));
+      break;
+    case 'toggleQ':
+      toggleQuestion(Number(ds.ci), Number(ds.qi));
+      break;
     case 'copy': {
       const code = view?.code || game?.code || '';
       if (!code) break;
@@ -1060,7 +1199,9 @@ async function act(name, ds) {
       const list = (document.getElementById('deckText')?.value || '')
         .split('\n').map((s) => s.trim()).filter(Boolean);
       if (list.length < 5) return toast('Add at least 5 prompts.');
-      prompts = list;
+      categories = [{ name: 'Custom', prompts: list }];
+      selected = new Set(list);
+      persistSelection();
       save('psych.deck', list, localStorage);
       deckOpen = true;
       showHome();
@@ -1068,7 +1209,9 @@ async function act(name, ds) {
       break;
     }
     case 'resetDeck':
-      prompts = defaultPrompts;
+      categories = defaultDeck;
+      selected = new Set(allPrompts());
+      persistSelection();
       drop('psych.deck', localStorage);
       deckOpen = true;
       showHome();
@@ -1132,13 +1275,21 @@ async function init() {
 
   try {
     const res = await fetch('questions.json');
-    const data = await res.json();
-    if (Array.isArray(data) && data.length) defaultPrompts = data;
+    defaultDeck = normalizeDeck(await res.json());
   } catch { /* offline or blocked; built-in prompts are fine */ }
+  if (!defaultDeck.length) defaultDeck = normalizeDeck(FALLBACK_PROMPTS);
 
   const savedDeck = load('psych.deck', localStorage);
-  if (Array.isArray(savedDeck) && savedDeck.length) prompts = savedDeck;
-  if (!prompts.length) prompts = defaultPrompts;
+  categories = (Array.isArray(savedDeck) && savedDeck.length)
+    ? normalizeDeck(savedDeck)
+    : defaultDeck;
+  if (!categories.length) categories = defaultDeck;
+
+  const all = allPrompts();
+  const savedSel = load('psych.selected');
+  selected = Array.isArray(savedSel)
+    ? new Set(savedSel.filter((p) => all.includes(p)))
+    : new Set(all);
 
   const savedRounds = load('psych.rounds');
   if (typeof savedRounds === 'number' && savedRounds >= 0) createRounds = savedRounds;

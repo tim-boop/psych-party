@@ -84,25 +84,28 @@ host that never comes back within the retry window.
 - With exactly 2 players, both receive the "most votes" bonus every round, since each can
   only vote for the other.
 
-## Editing the questions
+## Choosing the questions
 
-Two ways.
+Before creating a game, the host taps **Choose questions** to open the picker:
 
-**In the app:** open the home screen, expand **Question deck**, and paste your own
-prompts, one per line. It saves to your browser's local storage and is instantly used for
-new games. **Reset** restores the shipped deck.
+- every question is listed under its category
+- **Select all** / **Clear all** across the whole deck
+- tap a category header to include or exclude that entire category
+- tap any individual question to toggle just that one
 
-**In the repo:** `questions.json` is a plain array of prompts. `{player}` is replaced with
-the subject's name at round time.
+The selection is remembered in the tab, and a game refuses to start with zero questions.
+
+`questions.json` is grouped by category:
 
 ```json
 [
-  "The worst thing to find in {player}'s fridge",
-  "{player}'s go-to karaoke song"
+  { "name": "Food & Drink", "prompts": ["The worst thing to find in {player}'s fridge"] }
 ]
 ```
 
-If the file fails to load, the app falls back to a built-in set of 12 prompts.
+`{player}` is replaced with the subject's name at round time. A flat array of strings still
+works — it becomes a single category. There's also a **Question deck** box on the home
+screen if you want to paste a completely custom list.
 
 ## Deploy your own copy
 
