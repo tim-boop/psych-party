@@ -186,6 +186,8 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
 
 .rules ol { margin: .7rem 0 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .35rem; }
 
+.deck .row .btn { flex: 1; }
+
 /* ---------- lobby ---------- */
 
 .code-chip {
