@@ -47,8 +47,14 @@ Costs: hosting $0 (Pages), signalling $0 (PeerJS public broker), NAT traversal $
 
 ## Editing the questions
 
-`questions.json` is a plain array of prompts. `{player}` is replaced with the subject's
-name at round time.
+Two ways.
+
+**In the app:** open the home screen, expand **Question deck**, and paste your own
+prompts, one per line. It saves to your browser's local storage and is instantly used for
+new games. **Reset** restores the shipped deck.
+
+**In the repo:** `questions.json` is a plain array of prompts. `{player}` is replaced with
+the subject's name at round time.
 
 ```json
 [
@@ -57,8 +63,7 @@ name at round time.
 ]
 ```
 
-Add, remove or rewrite freely. If the file fails to load, the app falls back to a built-in
-set of 12 prompts.
+If the file fails to load, the app falls back to a built-in set of 12 prompts.
 
 ## Deploy your own copy
 

@@ -33,7 +33,9 @@ const FALLBACK_PROMPTS = [
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 
+let defaultPrompts = FALLBACK_PROMPTS;
 let prompts = [];
+let deckOpen = false;
 let draft = '';
 let uiKey = '';
 let peer = null;
@@ -183,8 +185,22 @@ function buildHome() {
         <li>+1 point per vote received, and +1 for the most votes.</li>
       </ol>
     </details>
+    ${deckEditorHtml()}
     <p class="fine">Up to 10 players · no ads · runs in your browser</p>
   </div>`;
+}
+
+function deckEditorHtml() {
+  return `
+  <details class="rules deck" ${deckOpen ? 'open' : ''}>
+    <summary>Question deck <span class="count">${prompts.length}</span></summary>
+    <p class="fine">One prompt per line. Use {player} for the subject's name.</p>
+    <textarea id="deckText" rows="8" spellcheck="false">${esc(prompts.join('\n'))}</textarea>
+    <div class="row">
+      <button class="btn" data-act="saveDeck">Save deck</button>
+      <button class="btn ghost" data-act="resetDeck">Reset</button>
+    </div>
+  </details>`;
 }
 
 function buildLobby(v) {
@@ -543,7 +559,7 @@ function resetToLobby() {
 }
 
 function pickPrompt(subjectName) {
-  if (!prompts.length) prompts = FALLBACK_PROMPTS;
+  if (!prompts.length) prompts = defaultPrompts;
   let pool = prompts.filter((p) => !game.usedPrompts.includes(p));
   if (!pool.length) { game.usedPrompts = []; pool = prompts; }
   const chosen = pool[Math.floor(Math.random() * pool.length)];
@@ -704,6 +720,24 @@ async function act(name, ds) {
     case 'vote':
       send({ t: 'vote', answerId: ds.id });
       break;
+    case 'saveDeck': {
+      const list = (document.getElementById('deckText')?.value || '')
+        .split('\n').map((s) => s.trim()).filter(Boolean);
+      if (list.length < 5) return toast('Add at least 5 prompts.');
+      prompts = list;
+      try { localStorage.setItem('psych.deck', JSON.stringify(list)); } catch { /* private mode */ }
+      deckOpen = true;
+      showHome();
+      toast(`Deck saved — ${list.length} prompts`);
+      break;
+    }
+    case 'resetDeck':
+      prompts = defaultPrompts;
+      try { localStorage.removeItem('psych.deck'); } catch { /* private mode */ }
+      deckOpen = true;
+      showHome();
+      toast('Default deck restored');
+      break;
     case 'start':
     case 'next':
     case 'skip':
@@ -747,10 +781,16 @@ async function init() {
   try {
     const res = await fetch('questions.json');
     const data = await res.json();
-    if (Array.isArray(data) && data.length) prompts = data;
-  } catch {
-    prompts = FALLBACK_PROMPTS;
-  }
+    if (Array.isArray(data) && data.length) defaultPrompts = data;
+  } catch { /* offline or blocked; built-in prompts are fine */ }
+
+  try {
+    const saved = JSON.parse(localStorage.getItem('psych.deck') || 'null');
+    if (Array.isArray(saved) && saved.length) prompts = saved;
+  } catch { /* corrupt entry; ignore */ }
+
+  if (!prompts.length) prompts = defaultPrompts;
+
   prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, 4);
   if (!/^[a-z0-9]{4}$/.test(prefillCode)) prefillCode = '';
   showHome();
