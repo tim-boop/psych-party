@@ -71,6 +71,7 @@ const toastEl = document.getElementById('toast');
 let defaultDeck = [];
 let categories = [];
 let selected = new Set();
+let openCats = new Set();
 let deckOpen = false;
 let draft = '';
 let uiKey = '';
@@ -540,6 +541,7 @@ function showPicker() {
   if (game || sess) return;
   view = null;
   uiKey = 'picker';
+  openCats = new Set();
   app.innerHTML = buildPicker();
 }
 
@@ -559,12 +561,17 @@ function buildPicker() {
       ${categories.map((c, ci) => {
         const on = c.prompts.filter((p) => selected.has(p)).length;
         return `
-        <section class="cat" data-ci="${ci}">
-          <button class="cat-head" data-act="toggleCat" data-ci="${ci}">
-            <span class="tick ${on === c.prompts.length && on > 0 ? 'on' : ''}"></span>
-            <span class="cat-name">${esc(c.name)}</span>
-            <span class="cat-count">${on}/${c.prompts.length}</span>
-          </button>
+        <section class="cat ${openCats.has(ci) ? 'open' : ''}" data-ci="${ci}">
+          <div class="cat-head">
+            <button class="tick-btn" data-act="toggleCat" data-ci="${ci}" aria-label="Select all in ${esc(c.name)}">
+              <span class="tick ${on === c.prompts.length && on > 0 ? 'on' : ''}"></span>
+            </button>
+            <button class="cat-main" data-act="toggleCatOpen" data-ci="${ci}">
+              <span class="cat-name">${esc(c.name)}</span>
+              <span class="cat-count">${on}/${c.prompts.length}</span>
+              <span class="chev"></span>
+            </button>
+          </div>
           <ul class="qlist">
             ${c.prompts.map((p, qi) => `
               <li><button class="q-item ${selected.has(p) ? 'on' : ''}" data-act="toggleQ" data-ci="${ci}" data-qi="${qi}">
@@ -577,6 +584,13 @@ function buildPicker() {
     </div>
     <button class="btn primary" data-act="home">Done</button>
   </div>`;
+}
+
+function toggleCatOpen(ci) {
+  if (openCats.has(ci)) openCats.delete(ci);
+  else openCats.add(ci);
+  const cat = document.querySelector(`.cat[data-ci="${ci}"]`);
+  if (cat) cat.classList.toggle('open', openCats.has(ci));
 }
 
 function updatePickerDom() {
@@ -1159,6 +1173,9 @@ async function act(name, ds) {
       break;
     case 'toggleCat':
       toggleCategory(Number(ds.ci));
+      break;
+    case 'toggleCatOpen':
+      toggleCatOpen(Number(ds.ci));
       break;
     case 'toggleQ':
       toggleQuestion(Number(ds.ci), Number(ds.qi));
