@@ -164,6 +164,48 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
 
 .fine { margin: 0; color: #7c8196; font-size: .8rem; text-align: center; }
 
+.warn {
+  margin: 0;
+  font-size: .78rem;
+  line-height: 1.4;
+  text-align: center;
+  color: #ffc857;
+  background: rgba(255, 200, 87, .09);
+  border: 1px solid rgba(255, 200, 87, .22);
+  border-radius: 12px;
+  padding: .55rem .8rem;
+}
+
+.off-tag {
+  margin-left: auto;
+  font-size: .64rem;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: #8b90a3;
+}
+
+.reconnect {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .8rem;
+  text-align: center;
+  padding: 4rem 1rem;
+}
+
+.reconnect p { margin: 0; font-weight: 600; }
+
+.spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, .12);
+  border-top-color: #ff6a4d;
+  animation: spin .8s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
 .rules {
   background: rgba(255, 255, 255, .03);
   border: 1px solid rgba(255, 255, 255, .07);

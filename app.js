@@ -1,7 +1,10 @@
 'use strict';
 
 /* Host-authoritative party game. The host browser owns state; players are
-   thin clients over a PeerJS data channel. No server, no backend. */
+   thin clients over a PeerJS data channel. No server, no backend.
+
+   Identity is a per-tab token, not the peer id, so a refresh can re-attach to
+   the same seat. Host state snapshots to sessionStorage for resume. */
 
 const ICE = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -14,6 +17,9 @@ const ICE = [
 const CODE_CHARS = '23456789abcdefghjkmnpqrstuvwxyz';
 const PREFIX = 'psych-';
 const MAX_PLAYERS = 10;
+const HOST_TOKEN = 'host';
+const RESUME_TTL = 12 * 3600 * 1000;
+const RECONNECT_WINDOW = 45000;
 
 const FALLBACK_PROMPTS = [
   "The worst thing to find in {player}'s fridge",
@@ -38,21 +44,49 @@ let prompts = [];
 let deckOpen = false;
 let draft = '';
 let uiKey = '';
+
 let peer = null;
 let conn = null;
 const conns = new Map();
 let hostId = null;
+
 let me = null;
 let game = null;
 let view = null;
 let wakeLock = null;
 let prefillCode = '';
 
+let sess = null;
+let connectGen = 0;
+let retryTimer = null;
+
 /* ---------- helpers ---------- */
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
+
+function save(key, val, store = sessionStorage) {
+  try { store.setItem(key, JSON.stringify(val)); } catch { /* private mode or quota */ }
+}
+
+function load(key, store = sessionStorage) {
+  try { return JSON.parse(store.getItem(key) || 'null'); } catch { return null; }
+}
+
+function drop(key, store = sessionStorage) {
+  try { store.removeItem(key); } catch { /* private mode */ }
+}
+
+function playerToken() {
+  let t = null;
+  try { t = sessionStorage.getItem('psych.token'); } catch { /* private mode */ }
+  if (!t) {
+    t = 'p' + Math.random().toString(36).slice(2, 10);
+    try { sessionStorage.setItem('psych.token', t); } catch { /* private mode */ }
+  }
+  return t;
+}
 
 let toastTimer;
 function toast(msg) {
@@ -121,7 +155,7 @@ function updateDynamic(v) {
     const count = document.getElementById('pcount');
     if (count) count.textContent = `${v.players.length}/${MAX_PLAYERS}`;
     const start = document.getElementById('startBtn');
-    if (start) start.disabled = v.players.length < 2;
+    if (start) start.disabled = v.players.filter((p) => p.connected).length < 2;
   }
 
   if (v.phase === 'vote') {
@@ -141,8 +175,9 @@ function playersHtml(v) {
   return v.players.map((p) => `
     <li class="${p.connected ? '' : 'off'}">
       <span class="avatar" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
-      <span class="pname">${esc(p.name)}${p.id === v.you ? ' <em>(you)</em>' : ''}</span>
+      <span class="pname">${esc(p.name)}${p.token === v.you ? ' <em>(you)</em>' : ''}</span>
       ${p.host ? '<span class="host-tag">host</span>' : ''}
+      ${p.connected ? '' : '<span class="off-tag">reconnecting</span>'}
     </li>`).join('');
 }
 
@@ -216,9 +251,13 @@ function buildLobby(v) {
       <ul class="players" id="players"></ul>
       ${v.isHost
         ? `<button class="btn primary" id="startBtn" data-act="start">Start game</button>
-           <p class="fine">Need at least 2 players to start.</p>`
-        : `<p class="waiting"><span class="dot"></span>Waiting for the host to start…</p>`}
+           <p class="fine">Need at least 2 players to start.</p>
+           <button class="btn ghost small" data-act="newGame">New game / new code</button>`
+        : '<p class="waiting"><span class="dot"></span>Waiting for the host to start…</p>'}
     </div>
+    <p class="warn">${v.isHost
+      ? 'Keep this tab open — the game lives in it. A refresh now will resume it.'
+      : "Keep this tab open. If it drops, the game will try to reconnect you."}</p>
   </div>`;
 }
 
@@ -238,7 +277,9 @@ function buildAnswer(v) {
         <button class="btn primary" data-act="submitAnswer">Lock it in</button>
       </div>`}
     <p class="fine" id="progress"></p>
-    ${v.isHost ? '<button class="btn ghost small" data-act="skip">Skip waiting</button>' : ''}
+    ${v.isHost ? `
+      <button class="btn ghost small" data-act="skip">${v.subjectAnswered ? 'Skip to voting' : 'Skip this round'}</button>
+      <button class="btn ghost small" data-act="end">End game</button>` : ''}
   </div>`;
 }
 
@@ -257,7 +298,9 @@ function buildVote(v) {
     </ul>
     ${v.myVote ? '<p class="fine center">Vote locked in. Waiting for the rest…</p>' : ''}
     <p class="fine" id="progress"></p>
-    ${v.isHost ? '<button class="btn ghost small" data-act="skip">Reveal now</button>' : ''}
+    ${v.isHost ? `
+      <button class="btn ghost small" data-act="skip">Reveal now</button>
+      <button class="btn ghost small" data-act="end">End game</button>` : ''}
   </div>`;
 }
 
@@ -325,6 +368,19 @@ function showHome() {
   app.innerHTML = buildHome();
 }
 
+function showReconnecting(msg) {
+  uiKey = 'reconnect';
+  app.innerHTML = `
+  <div class="screen">
+    <div class="reconnect">
+      <div class="spinner"></div>
+      <p>${esc(msg || 'Reconnecting…')}</p>
+      <p class="fine">The host may be refreshing. This can take a few seconds.</p>
+      <button class="btn ghost small" data-act="giveUp">Leave game</button>
+    </div>
+  </div>`;
+}
+
 /* ---------- networking: host ---------- */
 
 function teardownPeer() {
@@ -344,16 +400,24 @@ function createGame(name) {
   };
   me = { role: 'host', name, id: null };
   hostId = null;
-  startHostPeer(0);
+  openHostPeer(randomCode(), 0, false);
 }
 
-function startHostPeer(attempt) {
-  const code = randomCode();
-  const id = PREFIX + code;
+function resumeHost(saved) {
+  game = saved.game;
+  me = { role: 'host', name: saved.name, id: null };
+  hostId = null;
+  for (const p of game.players) p.connected = p.token === HOST_TOKEN;
+  showReconnecting('Bringing your game back…');
+  openHostPeer(game.code, 0, true);
+}
 
+function openHostPeer(code, attempt, isResume) {
   if (peer) {
     try { peer.removeAllListeners(); peer.destroy(); } catch { /* retry path */ }
   }
+  hostId = null;
+  const id = PREFIX + code;
 
   peer = new Peer(id, { config: { iceServers: ICE } });
 
@@ -361,9 +425,19 @@ function startHostPeer(attempt) {
     hostId = id;
     me.id = id;
     game.code = code;
-    game.players = [{ id: hostId, name: me.name, score: 0, connected: true }];
+
+    const hp = game.players.find((p) => p.token === HOST_TOKEN);
+    if (hp) {
+      hp.peerId = id;
+      hp.connected = true;
+      hp.name = me.name;
+    } else {
+      game.players.push({ token: HOST_TOKEN, peerId: id, name: me.name, score: 0, connected: true });
+    }
+
     try { history.replaceState(null, '', '#' + code); } catch { /* file:// */ }
     sync();
+    if (isResume) toast('Game resumed — code ' + code);
   });
 
   peer.on('connection', (c) => {
@@ -376,7 +450,17 @@ function startHostPeer(attempt) {
   peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* gone */ } });
 
   peer.on('error', (err) => {
-    if (err.type === 'unavailable-id' && attempt < 6) return startHostPeer(attempt + 1);
+    if (err.type === 'unavailable-id') {
+      // The old code is held briefly after a reload; retry before giving up.
+      if (attempt < 20) return setTimeout(() => openHostPeer(code, attempt + 1, isResume), 1200);
+      if (isResume) {
+        toast('Old code unavailable — starting a fresh lobby.');
+        game.phase = 'lobby';
+        game.subjectIndex = -1;
+        for (const p of game.players) p.connected = p.token === HOST_TOKEN;
+      }
+      return openHostPeer(randomCode(), 0, false);
+    }
     if (err.type === 'peer-unavailable') return;
     toast('Connection problem: ' + err.type);
   });
@@ -386,23 +470,34 @@ function onHostData(c, m) {
   if (!game) return;
 
   if (m.t === 'join') {
-    if (game.phase !== 'lobby') return safeSend(c, { t: 'error', msg: 'That game has already started.' });
-    if (game.players.some((p) => p.id === c.peer)) return;
-    if (game.players.length >= MAX_PLAYERS) return safeSend(c, { t: 'error', msg: 'That game is full.' });
+    const token = String(m.token || '').slice(0, 24) || playerToken();
     const name = String(m.name || '').trim().slice(0, 16) || 'Player';
-    game.players.push({ id: c.peer, name, score: 0, connected: true });
+    const existing = game.players.find((p) => p.token === token);
+
+    if (existing) {
+      existing.peerId = c.peer;
+      existing.connected = true;
+      if (name) existing.name = name;
+      sync();
+      return;
+    }
+
+    if (game.phase !== 'lobby') return safeSend(c, { t: 'error', msg: 'That game has already started.' });
+    if (game.players.length >= MAX_PLAYERS) return safeSend(c, { t: 'error', msg: 'That game is full.' });
+
+    game.players.push({ token, peerId: c.peer, name, score: 0, connected: true });
     sync();
     return;
   }
 
-  const p = game.players.find((x) => x.id === c.peer);
+  const p = game.players.find((x) => x.peerId === c.peer);
   if (!p) return;
 
   if (m.t === 'answer' && game.phase === 'answer') {
-    if (game.answers.some((a) => a.playerId === p.id)) return;
+    if (game.answers.some((a) => a.token === p.token)) return;
     const text = String(m.text || '').trim().slice(0, 120);
     if (!text) return;
-    game.answers.push({ id: 'a' + (game.answers.length + 1), playerId: p.id, text });
+    game.answers.push({ id: 'a' + (game.answers.length + 1), token: p.token, text });
     if (everyoneAnswered()) toVote();
     else sync();
     return;
@@ -411,8 +506,8 @@ function onHostData(c, m) {
   if (m.t === 'vote' && game.phase === 'vote') {
     const target = game.answers.find((a) => a.id === m.answerId);
     if (!target) return;
-    if (target.playerId === p.id) return;
-    game.votes[p.id] = m.answerId;
+    if (target.token === p.token) return;
+    game.votes[p.token] = m.answerId;
     if (everyoneVoted()) toReveal();
     else sync();
   }
@@ -421,10 +516,11 @@ function onHostData(c, m) {
 function onHostClose(c) {
   conns.delete(c.peer);
   if (!game) return;
-  const p = game.players.find((x) => x.id === c.peer);
+  const p = game.players.find((x) => x.peerId === c.peer);
   if (!p) return;
+
   if (game.phase === 'lobby') {
-    game.players = game.players.filter((x) => x.id !== c.peer);
+    game.players = game.players.filter((x) => x !== p);
   } else {
     p.connected = false;
   }
@@ -435,10 +531,15 @@ function safeSend(c, msg) {
   try { if (c.open) c.send(msg); } catch { /* peer vanished */ }
 }
 
+function persist() {
+  if (!game || me?.role !== 'host') return;
+  save('psych.host', { at: Date.now(), name: me.name, game });
+}
+
 /* ---------- game transitions ---------- */
 
-function nameOf(id) {
-  return game.players.find((p) => p.id === id)?.name || '?';
+function nameOf(token) {
+  return game.players.find((p) => p.token === token)?.name || '?';
 }
 
 function connectedPlayers() {
@@ -446,23 +547,33 @@ function connectedPlayers() {
 }
 
 function everyoneAnswered() {
-  return connectedPlayers().every((p) => game.answers.some((a) => a.playerId === p.id));
+  return connectedPlayers().every((p) => game.answers.some((a) => a.token === p.token));
 }
 
 function everyoneVoted() {
-  const voters = connectedPlayers().filter((p) => game.answers.some((a) => a.playerId === p.id));
-  return voters.length > 1 && voters.every((p) => game.votes[p.id]);
+  const voters = connectedPlayers().filter((p) => game.answers.some((a) => a.token === p.token));
+  return voters.length > 1 && voters.every((p) => game.votes[p.token]);
+}
+
+function nextSubjectIndex() {
+  const n = game.players.length;
+  for (let i = 1; i <= n; i++) {
+    const idx = (game.subjectIndex + i) % n;
+    if (game.players[idx].connected) return idx;
+  }
+  return (game.subjectIndex + 1) % n;
 }
 
 function startGame() {
-  if (game.players.length < 2) return toast('Need at least 2 players.');
+  const first = game.players.findIndex((p) => p.connected);
+  if (first < 0 || connectedPlayers().length < 2) return toast('Need at least 2 players.');
   game.round = 1;
-  game.subjectIndex = 0;
+  game.subjectIndex = first;
   game.answers = [];
   game.votes = {};
   game.reveal = null;
   game.usedPrompts = [];
-  game.prompt = pickPrompt(game.players[0].name);
+  game.prompt = pickPrompt(game.players[first].name);
   game.phase = 'answer';
   sync();
 }
@@ -480,22 +591,20 @@ function toReveal() {
   const best = Math.max(0, ...Object.values(counts));
 
   const scores = new Map();
+  for (const a of game.answers) scores.set(a.token, { token: a.token, name: nameOf(a.token), points: 0 });
   for (const a of game.answers) {
-    scores.set(a.playerId, { id: a.playerId, name: nameOf(a.playerId), points: 0 });
-  }
-  for (const a of game.answers) {
-    const entry = scores.get(a.playerId);
+    const entry = scores.get(a.token);
     if (entry) entry.points += counts[a.id] || 0;
   }
   if (best > 0) {
     for (const a of game.answers) {
-      if ((counts[a.id] || 0) === best) scores.get(a.playerId).points += 1;
+      if ((counts[a.id] || 0) === best) scores.get(a.token).points += 1;
     }
   }
 
   const deltas = [...scores.values()].filter((d) => d.points > 0);
   for (const d of deltas) {
-    const p = game.players.find((x) => x.id === d.id);
+    const p = game.players.find((x) => x.token === d.token);
     if (p) p.score += d.points;
   }
 
@@ -504,12 +613,12 @@ function toReveal() {
     answers: game.answers.map((a) => ({
       id: a.id,
       text: a.text,
-      authorName: nameOf(a.playerId),
+      authorName: nameOf(a.token),
       voteCount: counts[a.id] || 0,
       top: best > 0 && (counts[a.id] || 0) === best,
       voters: Object.entries(game.votes)
         .filter(([, aid]) => aid === a.id)
-        .map(([pid]) => nameOf(pid)),
+        .map(([token]) => nameOf(token)),
     })),
     deltas,
   };
@@ -519,7 +628,7 @@ function toReveal() {
 
 function nextRound() {
   game.round += 1;
-  game.subjectIndex = (game.subjectIndex + 1) % game.players.length;
+  game.subjectIndex = nextSubjectIndex();
   game.answers = [];
   game.votes = {};
   game.reveal = null;
@@ -528,14 +637,24 @@ function nextRound() {
   sync();
 }
 
+function skipRound() {
+  game.round += 1;
+  game.subjectIndex = nextSubjectIndex();
+  game.answers = [];
+  game.votes = {};
+  game.reveal = null;
+  game.prompt = pickPrompt(game.players[game.subjectIndex].name);
+  game.phase = 'answer';
+  toast('Round skipped — no answer from the subject.');
+  sync();
+}
+
 function forceAdvance() {
   if (game.phase === 'vote') return toReveal();
   if (game.phase === 'answer') {
     const subject = game.players[game.subjectIndex];
-    if (!game.answers.some((a) => a.playerId === subject.id)) {
-      return toast("The subject hasn't answered yet.");
-    }
-    return toVote();
+    const answered = subject && game.answers.some((a) => a.token === subject.token);
+    return answered ? toVote() : skipRound();
   }
 }
 
@@ -569,17 +688,17 @@ function pickPrompt(subjectName) {
 
 /* ---------- views ---------- */
 
-function viewFor(playerId) {
+function viewFor(token) {
   const g = game;
   const subject = g.subjectIndex >= 0 ? g.players[g.subjectIndex] : null;
   const base = {
     code: g.code,
     phase: g.phase,
     round: g.round,
-    you: playerId,
-    isHost: playerId === hostId,
+    you: token,
+    isHost: token === HOST_TOKEN,
     players: g.players.map((p) => ({
-      id: p.id, name: p.name, score: p.score, connected: p.connected, host: p.id === hostId,
+      token: p.token, name: p.name, score: p.score, connected: p.connected, host: p.token === HOST_TOKEN,
     })),
     subject: subject ? subject.name : null,
   };
@@ -589,16 +708,17 @@ function viewFor(playerId) {
   base.prompt = g.prompt;
 
   if (g.phase === 'answer') {
-    base.answered = g.answers.map((a) => a.playerId);
-    base.youAnswered = base.answered.includes(playerId);
+    base.answered = g.answers.map((a) => a.token);
+    base.youAnswered = base.answered.includes(token);
+    base.subjectAnswered = !!subject && base.answered.includes(subject.token);
     return base;
   }
 
   if (g.phase === 'vote') {
     base.options = g.answers.map((a) => ({
-      id: a.id, text: a.text, mine: a.playerId === playerId,
+      id: a.id, text: a.text, mine: a.token === token,
     }));
-    base.myVote = g.votes[playerId] || null;
+    base.myVote = g.votes[token] || null;
     base.voteCount = Object.keys(g.votes).length;
     base.voteTotal = g.answers.length;
     return base;
@@ -614,57 +734,88 @@ function viewFor(playerId) {
 
 function sync() {
   if (!game) return;
-  for (const [pid, c] of conns) safeSend(c, { t: 'view', v: viewFor(pid) });
-  render(viewFor(hostId));
+  for (const [pid, c] of conns) {
+    const p = game.players.find((x) => x.peerId === pid);
+    if (p) safeSend(c, { t: 'view', v: viewFor(p.token) });
+  }
+  render(viewFor(HOST_TOKEN));
+  persist();
 }
 
 /* ---------- networking: client ---------- */
 
-function joinGame(name, code) {
-  teardownPeer();
+function startSession(code, name, isRejoin) {
+  save('psych.session', { code, name });
   me = { role: 'player', name, id: null };
-  const target = PREFIX + code;
+  sess = { code, name, token: playerToken(), deadline: Date.now() + RECONNECT_WINDOW };
+  draft = '';
+  showReconnecting(isRejoin ? 'Reconnecting to the game…' : 'Joining the game…');
+  openConn();
+}
+
+function openConn() {
+  const gen = ++connectGen;
+  const st = sess;
+  if (!st) return;
+
+  teardownPeer();
 
   peer = new Peer({ config: { iceServers: ICE } });
 
   peer.on('open', () => {
-    conn = peer.connect(target, { reliable: true });
-    const timer = setTimeout(() => {
-      if (!conn || !conn.open) failJoin('Could not reach that game. Check the code.');
-    }, 20000);
+    if (gen !== connectGen) return;
+    conn = peer.connect(PREFIX + st.code, { reliable: true });
 
     conn.on('open', () => {
-      clearTimeout(timer);
-      conn.send({ t: 'join', name });
-      try { history.replaceState(null, '', '#' + code); } catch { /* file:// */ }
+      if (gen !== connectGen) return;
+      st.deadline = Date.now() + RECONNECT_WINDOW;
+      conn.send({ t: 'join', name: st.name, token: st.token });
     });
 
-    conn.on('data', (m) => {
-      if (m.t === 'view') {
-        me.id = m.v.you;
-        render(m.v);
-      } else if (m.t === 'error') {
-        failJoin(m.msg);
-      }
-    });
-
-    conn.on('close', () => { if (!view) failJoin('Lost connection to the host.'); });
+    conn.on('data', (m) => { if (gen === connectGen) onClientData(m); });
+    conn.on('close', () => { if (gen === connectGen) scheduleRetry(); });
+    conn.on('error', () => { if (gen === connectGen) scheduleRetry(); });
   });
 
   peer.on('error', (err) => {
-    if (err.type === 'peer-unavailable') failJoin('No game found with that code.');
-    else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
-      failJoin('Connection problem — try again.');
-    }
+    if (gen !== connectGen) return;
+    const fatal = err.type === 'unavailable-id';
+    if (fatal) return giveUp('Could not start a connection.');
+    scheduleRetry();
   });
 
-  toast('Connecting…');
+  setTimeout(() => {
+    if (gen === connectGen && !(conn && conn.open)) scheduleRetry();
+  }, 8000);
 }
 
-function failJoin(msg) {
+function scheduleRetry() {
+  if (!sess) return;
+  if (Date.now() > sess.deadline) return giveUp('The host did not come back.');
+  connectGen++;
+  showReconnecting('Reconnecting to the game…');
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(openConn, 1500);
+}
+
+function onClientData(m) {
+  if (m.t === 'view') {
+    me.id = m.v.you;
+    if (sess) sess.deadline = Date.now() + RECONNECT_WINDOW;
+    render(m.v);
+  } else if (m.t === 'error') {
+    giveUp(m.msg);
+  }
+}
+
+function giveUp(msg) {
+  sess = null;
+  connectGen++;
+  clearTimeout(retryTimer);
   teardownPeer();
+  drop('psych.session');
   showHome();
-  toast(msg);
+  if (msg) toast(msg);
 }
 
 /* ---------- actions ---------- */
@@ -681,6 +832,11 @@ function hostAct(action) {
   else if (action === 'skip') forceAdvance();
   else if (action === 'end') endGame();
   else if (action === 'again') resetToLobby();
+  else if (action === 'newGame') {
+    const name = me.name;
+    drop('psych.host');
+    createGame(name);
+  }
 }
 
 async function act(name, ds) {
@@ -699,9 +855,12 @@ async function act(name, ds) {
       if (!n) return toast('Enter your name first.');
       const c = codeVal();
       if (!/^[a-z0-9]{4}$/.test(c)) return toast('Enter the 4-letter game code.');
-      joinGame(n, c);
+      startSession(c, n, false);
       break;
     }
+    case 'giveUp':
+      giveUp();
+      break;
     case 'copy': {
       const code = view?.code || game?.code || '';
       if (!code) break;
@@ -725,7 +884,7 @@ async function act(name, ds) {
         .split('\n').map((s) => s.trim()).filter(Boolean);
       if (list.length < 5) return toast('Add at least 5 prompts.');
       prompts = list;
-      try { localStorage.setItem('psych.deck', JSON.stringify(list)); } catch { /* private mode */ }
+      save('psych.deck', list, localStorage);
       deckOpen = true;
       showHome();
       toast(`Deck saved — ${list.length} prompts`);
@@ -733,7 +892,7 @@ async function act(name, ds) {
     }
     case 'resetDeck':
       prompts = defaultPrompts;
-      try { localStorage.removeItem('psych.deck'); } catch { /* private mode */ }
+      drop('psych.deck', localStorage);
       deckOpen = true;
       showHome();
       toast('Default deck restored');
@@ -743,6 +902,7 @@ async function act(name, ds) {
     case 'skip':
     case 'end':
     case 'again':
+    case 'newGame':
       hostAct(name);
       break;
   }
@@ -778,23 +938,34 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 async function init() {
+  keepAwake();
+
   try {
     const res = await fetch('questions.json');
     const data = await res.json();
     if (Array.isArray(data) && data.length) defaultPrompts = data;
   } catch { /* offline or blocked; built-in prompts are fine */ }
 
-  try {
-    const saved = JSON.parse(localStorage.getItem('psych.deck') || 'null');
-    if (Array.isArray(saved) && saved.length) prompts = saved;
-  } catch { /* corrupt entry; ignore */ }
-
+  const savedDeck = load('psych.deck', localStorage);
+  if (Array.isArray(savedDeck) && savedDeck.length) prompts = savedDeck;
   if (!prompts.length) prompts = defaultPrompts;
 
   prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, 4);
   if (!/^[a-z0-9]{4}$/.test(prefillCode)) prefillCode = '';
+
+  const hostSaved = load('psych.host');
+  if (hostSaved && hostSaved.game && hostSaved.game.code && Date.now() - (hostSaved.at || 0) < RESUME_TTL) {
+    resumeHost(hostSaved);
+    return;
+  }
+
+  const session = load('psych.session');
+  if (session && session.code && session.name && /^[a-z0-9]{4}$/.test(session.code)) {
+    startSession(session.code, session.name, true);
+    return;
+  }
+
   showHome();
-  keepAwake();
 }
 
 init();
