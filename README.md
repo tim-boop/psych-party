@@ -80,7 +80,7 @@ host that never comes back within the retry window.
 - **Public brokers are best-effort.** There is no SLA. The app tries three in turn, but if
   the relay is unreachable you'll get an explicit error rather than a spinner.
 - **A brand-new player cannot join once a round has started** (rejoining an existing seat is
-  fine). Start over with **New game / new code** if someone arrives late.
+  fine). Start over with **New game / new word** if someone arrives late.
 - With exactly 2 players, both receive the "most votes" bonus every round, since each can
   only vote for the other.
 

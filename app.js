@@ -391,7 +391,7 @@ function buildLobby(v) {
            </div>
            <button class="btn primary" id="startBtn" data-act="start">Start game</button>
            <p class="fine">Need at least 2 players to start.</p>
-           <button class="btn ghost small" data-act="newGame">New game / new code</button>`
+           <button class="btn ghost small" data-act="newGame">New game / new word</button>`
         : `<p class="waiting"><span class="dot"></span>Waiting for the host to start…</p>
            <p class="fine">${v.totalRounds ? v.totalRounds + ' rounds' : 'No round limit'}</p>`}
     </div>
