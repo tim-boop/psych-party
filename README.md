@@ -36,12 +36,32 @@ with it.
 Costs: hosting $0 (Pages), signalling $0 (PeerJS public broker), NAT traversal $0
 (Google STUN + a free TURN relay). No API keys, no billing account.
 
+## Refreshes, drops and reconnects
+
+Identity is a per-tab token rather than a connection id, so recovery works:
+
+- **Player refreshes mid-game** → reconnects to the same seat, keeps their score and any
+  answer or vote they already submitted. Automatic.
+- **Player's connection drops** → they get a "Reconnecting…" screen and retry for 45
+  seconds before giving up.
+- **Host refreshes mid-game** → the game state is snapshotted to the tab's session storage
+  and restored, and the host reclaims the *same* game code. Players reconnect by
+  themselves, usually within a few seconds.
+- **The subject disconnects before answering** → the host can "Skip this round" instead of
+  deadlocking. Round rotation automatically skips disconnected players.
+- **End game** is available from every phase, not just the results screen.
+
+What still ends the game: **closing the tab entirely** (session storage dies with it), or a
+host that never comes back within the retry window.
+
 ## Caveats
 
-- **The host tab must stay open.** Closing it ends the game (the page warns you).
+- **Keep the host tab open.** Refreshing is survivable; closing is not.
 - A minority of mobile networks block direct WebRTC and need the TURN relay. If someone
   can't connect, a mobile hotspot usually fixes it.
 - iOS Safari may pause the tab in the background. Keep it foregrounded.
+- A brand-new player cannot join once a round has started (rejoining an existing seat is
+  fine). Start over with **New game / new code** if someone arrives late.
 - With exactly 2 players, both receive the "most votes" bonus every round, since each can
   only vote for the other.
 
