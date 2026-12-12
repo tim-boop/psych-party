@@ -34,7 +34,7 @@ plain WebSocket:
   Player 4 ──┘
 ```
 
-The 6-character code namespaces the room's topics:
+The 4-letter word namespaces the room's topics:
 
 ```
 psychparty/<code>/in            players -> host (join, answer, vote, leave)
@@ -48,9 +48,9 @@ a broker works on any network that allows HTTPS, so there is no NAT to traverse.
 
 Costs: $0 hosting (Pages), $0 relay (public broker, no account, no key), $0 everything else.
 
-**Privacy.** Messages pass through a third-party broker in plain text. The room code is the
-only secret — a 6-character code is impractical to guess, but this is a party game, not a
-secure channel. Don't put anything private in an answer.
+**Privacy.** Messages pass through a third-party broker in plain text. The room word is the
+only secret — a 4-letter word chosen from ~950 is impractical to stumble on, but this is a
+party game, not a secure channel. Don't put anything private in an answer.
 
 **Bring your own relay.** Point the app at any MQTT-over-WebSocket broker with
 `?broker=wss://your-broker:port/mqtt`. A tiny private broker removes the third-party hop and

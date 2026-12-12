@@ -151,8 +151,8 @@ input::placeholder, textarea::placeholder {
 
 .code-input {
   font-size: 1.5rem;
-  letter-spacing: .22em;
-  text-indent: .22em;
+  letter-spacing: .06em;
+  text-indent: 0;
   text-align: center;
   text-transform: lowercase;
   color: var(--blue);
@@ -347,10 +347,10 @@ input::placeholder, textarea::placeholder {
 
 .code-chip strong {
   display: block;
-  font-size: 2.3rem;
+  font-size: 2.4rem;
   font-weight: 800;
-  letter-spacing: .12em;
-  text-indent: .12em;
+  letter-spacing: .04em;
+  text-indent: 0;
   color: var(--blue);
   line-height: 1.3;
 }

@@ -17,8 +17,32 @@ const BROKERS = [
 ];
 
 const TOPIC_ROOT = 'psychparty';
-const CODE_CHARS = '23456789abcdefghjkmnpqrstuvwxyz';
-const CODE_LEN = 6;
+const CODE_LEN = 4;
+const CODE_WORDS = `able ache acid acre aged aide airy ally also alto amid arch area army arts atom aunt auto avid away axis
+baby back bake bald ball band bank bare barn base bass bath bead beak beam bean bear beat bell belt bend bent best bike bill bind bird bite blot blow blue blur boat body boil bold bolt bond bone book boom boot bore born boss both bout bowl brew brow bulb bulk bull bump burn bury bush bust busy byte
+cafe cage cake calf call calm came camp cane cape card care cart case cash cast cave cell cent chap char chat chef chew chin chip chop cite city clad clap claw clay clip club clue coal coat code coil coin cold cola come cone cook cool cope copy cord core cork corn cost cosy crab crew crib crop crow cube cult curb cure curl cute
+dare dark dart dash data date dawn deal dean dear debt deck deed deep deer deft dent deny desk dial dice diet dine dirt disc dish disk dive dock dome done door dose dove down drag draw drew drip drop drum dual duck duel duet duke dull dump dune dusk dust duty
+each earl earn ease east easy echo edge edit else emit envy even ever exam exit
+face fact fade fail fair fake fall fame fang fare farm fast fate fear feat feed feel feet fell felt fern file fill film find fine fire firm fish five flag flap flat flaw flea fled flee flew flex flip flow foam foil fold folk fond font food fool foot ford fork form fort four free frog from fuel full fund fury fuse fuss fuzz
+gain gala game gang gate gave gaze gear gene gift girl give glad glee glow glue goal goat goes gold golf gone good gown grab gram gray grew grey grid grim grin grip grit grow gulf gulp guru guys
+hail hair half hall halo halt hand hang hard hare harm harp haul have hawk haze head heal heap hear heat heel held helm help herb herd here hero hers hide high hike hill hint hire hive hold hole holy home hone hood hoof hook hoop hope hops horn hose host hour huge hulk hull hunt hurl hurt hush husk hymn
+icon idea idle idol inch info into iris iron isle item
+jack jade jail jazz jeep jest jets join joke jolt jump junk jury just
+keen keep kept kick kiln kind king kiss kite knee knew knit knob knot know
+lace lack lady laid lake lamb lame lamp land lane last late lava lawn lead leaf lean leap left lend lens lent less life lift like limb lime line link lint lion lips list live load loaf loan lock loft logo lone long look loom loop loot lord lose loss lost loud love luck lump lung lure lush
+made mail main make male mall malt mane many maps mare mark mars mask mass mast mate math maze meal mean meat meet meld melt memo mend menu mere mesh mess mild mile milk mill mind mine mint mist mood moon moor moot more moss most moth move mule mute
+nail name nape nave near neat neck need nest news next nice nick nine node none noon norm nose note noun nova
+oats obey odds once only onto ooze open oral oven over
+pace pack page paid pail pain pair pale palm pane park part pass past path pave pawn peak pear peat peck peel peer pelt perk pest pets pick pier pike pile pill pine pink pint pipe pits plan play plea plot plow ploy plug plum plus poem poet poke pole poll pond pony pool poor pope pore pork port pose post pour pray prep prey prim prop pull pulp pump punt pure push
+quit quiz
+race rack raft rage raid rail rain rake ramp rang rank rant rare rate rave read real ream reap rear reed reef reel rein rely rent rest ribs rice rich ride rife rift ring rink riot ripe rise risk rite road roam roar robe rock rode role roll roof rook room root rope rose rout ruby rude ruin rule rune rung rush rust
+sack safe sage said sail sale salt same sand sane sang sank save scan scar seal seam seat seed seek seem seen self sell semi send sent ship shoe shop shot show shut sick side sift sigh sign silk sing sink sire site size skew skid slam slap sled slew slid slim slip slot slow snap snug soap soar sock soda sofa soft soil sold sole some song soon sort soul soup sour span spar spin spot spun spur star stay stem step stew stir stop stub stud stun such suit sung sunk sure swan swap swim
+tack tail take tale talk tall tame tank tape task team tear tech tell tend tent term test text than that thaw them then they thin this thus tide tidy tied tile till tilt time tiny tire told toll tomb tone took tool torn toss tour town tree trek trim trio trip trot true tube tuck tuna tune turf turn tusk twin type
+ugly undo unit unto upon urge used user
+vain vale vary vase vast veil vein vent verb very vest veto vibe vice view vine visa void volt vote
+wage wait wake walk wall wand want ward warm warn warp wash wasp wave wavy ways weak wear weed week weep well went were west what when whim whip whom wick wide wife wild will wind wing wink wipe wire wise wish with wolf wood wool word wore work worm worn wrap wren
+yard yarn yeah year yell yelp yoga your yule
+zero zest zinc zone zoom`.split(/\s+/);
 const MAX_PLAYERS = 10;
 const HOST_TOKEN = 'host';
 const RESUME_TTL = 12 * 3600 * 1000;
@@ -111,9 +135,7 @@ function shuffle(arr) {
 }
 
 function randomCode() {
-  let s = '';
-  for (let i = 0; i < CODE_LEN; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-  return s;
+  return CODE_WORDS[Math.floor(Math.random() * CODE_WORDS.length)];
 }
 
 function hue(name) {
@@ -308,8 +330,8 @@ function buildHome() {
         <input id="name" maxlength="16" placeholder="e.g. Tim" autocomplete="nickname">
       </label>
       <label class="field">
-        <span>Game code</span>
-        <input id="code" class="code-input" maxlength="${CODE_LEN}" placeholder="code" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
+        <span>Game word</span>
+        <input id="code" class="code-input" maxlength="${CODE_LEN}" placeholder="word" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
       </label>
       <button class="btn primary" data-act="join">Join game</button>
       <div class="or"><span>or host one</span></div>
@@ -355,7 +377,7 @@ function buildLobby(v) {
   return `
   <div class="screen">
     <div class="code-chip" data-act="copy" role="button" tabindex="0">
-      <span class="code-label">Game code</span>
+      <span class="code-label">Game word</span>
       <strong>${esc(v.code)}</strong>
       <span class="copy-hint">tap to copy invite link</span>
     </div>
@@ -990,7 +1012,7 @@ async function act(name, ds) {
       const n = nameVal();
       if (!n) return toast('Enter your name first.');
       const c = codeVal();
-      if (!new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(c)) return toast(`Enter the ${CODE_LEN}-character game code.`);
+      if (!new RegExp(`^[a-z]{${CODE_LEN}}$`).test(c)) return toast(`Enter the ${CODE_LEN}-letter game word.`);
       homeError = '';
       startSession(c, n, false);
       break;
@@ -1121,7 +1143,7 @@ async function init() {
   if (typeof savedRounds === 'number' && savedRounds >= 0) createRounds = savedRounds;
 
   prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, CODE_LEN);
-  if (!new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(prefillCode)) prefillCode = '';
+  if (!new RegExp(`^[a-z]{${CODE_LEN}}$`).test(prefillCode)) prefillCode = '';
 
   const hostSaved = load('psych.host');
   if (hostSaved && hostSaved.game && hostSaved.game.code && Date.now() - (hostSaved.at || 0) < RESUME_TTL) {
@@ -1130,7 +1152,7 @@ async function init() {
   }
 
   const session = load('psych.session');
-  if (session && session.code && session.name && new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(session.code)) {
+  if (session && session.code && session.name && new RegExp(`^[a-z]{${CODE_LEN}}$`).test(session.code)) {
     startSession(session.code, session.name, true);
     return;
   }
