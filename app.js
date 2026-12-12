@@ -72,7 +72,6 @@ let defaultDeck = [];
 let categories = [];
 let selected = new Set();
 let openCats = new Set();
-let deckOpen = false;
 let draft = '';
 let uiKey = '';
 
@@ -179,7 +178,12 @@ function allPrompts() {
 }
 
 function persistSelection() {
-  save('psych.selected', [...selected]);
+  save('psych.selected', [...selected], localStorage);
+}
+
+function prefName() {
+  const v = load('psych.name', localStorage);
+  return typeof v === 'string' ? v : '';
 }
 
 /* ---------- relay transport ---------- */
@@ -355,7 +359,7 @@ function buildHome() {
     <div class="card">
       <label class="field">
         <span>Your name</span>
-        <input id="name" maxlength="16" placeholder="e.g. Tim" autocomplete="nickname">
+        <input id="name" maxlength="16" placeholder="e.g. Tim" autocomplete="nickname" value="${esc(prefName())}">
       </label>
       <label class="field">
         <span>Game word</span>
@@ -379,7 +383,6 @@ function buildHome() {
         <li>+1 point per vote received, and +1 for the most votes.</li>
       </ol>
     </details>
-    ${deckEditorHtml()}
     <p class="fine">Up to 10 players · no ads · runs in your browser</p>
   </div>`;
 }
@@ -389,18 +392,7 @@ function roundsSegmentHtml(selected, action) {
     <button class="seg ${selected === n ? 'on' : ''}" data-act="${action}" data-v="${n}">${n === 0 ? '∞' : n}</button>`).join('');
 }
 
-function deckEditorHtml() {
-  return `
-  <details class="rules deck" ${deckOpen ? 'open' : ''}>
-    <summary>Question deck <span class="count">${allPrompts().length}</span></summary>
-    <p class="fine">One prompt per line. Use {player} for the subject's name.</p>
-    <textarea id="deckText" rows="8" spellcheck="false">${esc(allPrompts().join('\n'))}</textarea>
-    <div class="row">
-      <button class="btn" data-act="saveDeck">Save deck</button>
-      <button class="btn ghost" data-act="resetDeck">Reset</button>
-    </div>
-  </details>`;
-}
+
 
 function buildLobby(v) {
   return `
@@ -1200,7 +1192,7 @@ async function act(name, ds) {
       break;
     case 'pickRounds': {
       createRounds = Number(ds.v) || 0;
-      save('psych.rounds', createRounds);
+      save('psych.rounds', createRounds, localStorage);
       for (const b of document.querySelectorAll('.seg[data-act="pickRounds"]')) {
         b.classList.toggle('on', Number(b.dataset.v) === createRounds);
       }
@@ -1211,28 +1203,6 @@ async function act(name, ds) {
         game.totalRounds = Number(ds.v) || 0;
         sync();
       }
-      break;
-    case 'saveDeck': {
-      const list = (document.getElementById('deckText')?.value || '')
-        .split('\n').map((s) => s.trim()).filter(Boolean);
-      if (list.length < 5) return toast('Add at least 5 prompts.');
-      categories = [{ name: 'Custom', prompts: list }];
-      selected = new Set(list);
-      persistSelection();
-      save('psych.deck', list, localStorage);
-      deckOpen = true;
-      showHome();
-      toast(`Deck saved — ${list.length} prompts`);
-      break;
-    }
-    case 'resetDeck':
-      categories = defaultDeck;
-      selected = new Set(allPrompts());
-      persistSelection();
-      drop('psych.deck', localStorage);
-      deckOpen = true;
-      showHome();
-      toast('Default deck restored');
       break;
     case 'start':
     case 'next':
@@ -1274,6 +1244,7 @@ app.addEventListener('keydown', (e) => {
 
 app.addEventListener('input', (e) => {
   if (e.target.id === 'answerText') draft = e.target.value;
+  if (e.target.id === 'name') save('psych.name', e.target.value, localStorage);
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -1296,19 +1267,18 @@ async function init() {
   } catch { /* offline or blocked; built-in prompts are fine */ }
   if (!defaultDeck.length) defaultDeck = normalizeDeck(FALLBACK_PROMPTS);
 
-  const savedDeck = load('psych.deck', localStorage);
-  categories = (Array.isArray(savedDeck) && savedDeck.length)
-    ? normalizeDeck(savedDeck)
-    : defaultDeck;
-  if (!categories.length) categories = defaultDeck;
+  categories = defaultDeck;
 
   const all = allPrompts();
-  const savedSel = load('psych.selected');
-  selected = Array.isArray(savedSel)
-    ? new Set(savedSel.filter((p) => all.includes(p)))
-    : new Set(all);
+  const savedSel = load('psych.selected', localStorage);
+  if (Array.isArray(savedSel)) {
+    const kept = savedSel.filter((p) => all.includes(p));
+    selected = new Set(kept.length || savedSel.length === 0 ? kept : all);
+  } else {
+    selected = new Set(all);
+  }
 
-  const savedRounds = load('psych.rounds');
+  const savedRounds = load('psych.rounds', localStorage);
   if (typeof savedRounds === 'number' && savedRounds >= 0) createRounds = savedRounds;
 
   prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, CODE_LEN);

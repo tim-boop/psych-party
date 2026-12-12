@@ -104,8 +104,7 @@ The selection is remembered in the tab, and a game refuses to start with zero qu
 ```
 
 `{player}` is replaced with the subject's name at round time. A flat array of strings still
-works — it becomes a single category. There's also a **Question deck** box on the home
-screen if you want to paste a completely custom list.
+works — it becomes a single category.
 
 ## Deploy your own copy
 
