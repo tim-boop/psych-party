@@ -24,7 +24,7 @@ const HOST_TOKEN = 'host';
 const RESUME_TTL = 12 * 3600 * 1000;
 const HEARTBEAT_MS = 8000;
 const HOST_SILENCE_MS = 20000;
-const JOIN_TIMEOUT_MS = 20000;
+const JOIN_TIMEOUT_MS = 22000;
 
 const FALLBACK_PROMPTS = [
   "The worst thing to find in {player}'s fridge",
@@ -147,8 +147,12 @@ function brokerOverride() {
 
 function connectRelay(extra, cb) {
   if (typeof mqtt === 'undefined') return cb(new Error('relay unavailable'));
-  const urls = brokerOverride() || BROKERS;
-  const MAX_PASSES = 3;
+
+  const known = load('psych.broker');
+  const base = brokerOverride() || BROKERS;
+  const urls = known && base.includes(known) ? [known, ...base.filter((u) => u !== known)] : base;
+
+  const MAX_PASSES = 1;
   let pass = 0;
   let idx = 0;
   let done = false;
@@ -163,7 +167,7 @@ function connectRelay(extra, cb) {
         done = true;
         return cb(new Error('relay unreachable'));
       }
-      return setTimeout(next, 700 * pass);
+      return setTimeout(next, 2000);
     }
 
     const url = urls[idx++];
@@ -183,13 +187,14 @@ function connectRelay(extra, cb) {
       settled = true;
       try { client.end(true); } catch { /* gone */ }
       next();
-    }, 9000);
+    }, 7000);
 
     client.on('connect', () => {
       if (settled) return;
       settled = true;
       done = true;
       clearTimeout(timer);
+      save('psych.broker', url);
       cb(null, client, url);
     });
 
