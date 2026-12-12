@@ -14,8 +14,6 @@ const ICE = [
 const CODE_CHARS = '23456789abcdefghjkmnpqrstuvwxyz';
 const PREFIX = 'psych-';
 const MAX_PLAYERS = 10;
-const POINTS_CORRECT = 100;
-const POINTS_PER_FOOL = 50;
 
 const FALLBACK_PROMPTS = [
   "The worst thing to find in {player}'s fridge",
@@ -99,13 +97,13 @@ async function keepAwake() {
 function render(v) {
   if (!v) { showHome(); return; }
   view = v;
-  const key = [v.phase, v.round, v.youAnswered ? 1 : 0, v.myGuess || ''].join(':');
+  const key = [v.phase, v.round, v.youAnswered ? 1 : 0, v.myVote || ''].join(':');
   if (key !== uiKey) {
     uiKey = key;
     app.innerHTML = build(v);
     if (v.phase === 'answer' && !v.youAnswered) {
       const ta = document.getElementById('answerText');
-      if (ta) { ta.value = draft; }
+      if (ta) ta.value = draft;
     }
   }
   updateDynamic(v);
@@ -124,16 +122,16 @@ function updateDynamic(v) {
     if (start) start.disabled = v.players.length < 2;
   }
 
-  if (v.phase === 'guess') {
+  if (v.phase === 'vote') {
     for (const btn of document.querySelectorAll('.answer-btn')) {
-      btn.classList.toggle('picked', btn.dataset.id === v.myGuess);
+      btn.classList.toggle('picked', btn.dataset.id === v.myVote);
     }
   }
 }
 
 function progressText(v) {
   if (v.phase === 'answer') return `${v.answered.length} of ${v.players.length} answers in`;
-  if (v.phase === 'guess') return `${v.guessCount} of ${v.guessTotal} guesses in`;
+  if (v.phase === 'vote') return `${v.voteCount} of ${v.voteTotal} votes in`;
   return '';
 }
 
@@ -150,7 +148,7 @@ function build(v) {
   switch (v.phase) {
     case 'lobby': return buildLobby(v);
     case 'answer': return buildAnswer(v);
-    case 'guess': return buildGuess(v);
+    case 'vote': return buildVote(v);
     case 'reveal': return buildReveal(v);
     case 'final': return buildFinal(v);
     default: return buildHome();
@@ -162,7 +160,7 @@ function buildHome() {
   <div class="screen">
     <header class="hero">
       <h1>Psych<span>Party</span></h1>
-      <p class="tag">Everyone lies. One person tells the truth.</p>
+      <p class="tag">Everyone answers. Everyone votes. Funniest wins.</p>
     </header>
     <div class="card">
       <label class="field">
@@ -176,6 +174,15 @@ function buildHome() {
         <button class="btn" data-act="join">Join</button>
       </div>
     </div>
+    <details class="rules">
+      <summary>How to play</summary>
+      <ol>
+        <li>A daft question is asked about one player.</li>
+        <li>Everyone writes an answer. There's no right answer.</li>
+        <li>Everyone votes for their favourite.</li>
+        <li>+1 point per vote received, and +1 for the most votes.</li>
+      </ol>
+    </details>
     <p class="fine">Up to 10 players · no ads · runs in your browser</p>
   </div>`;
 }
@@ -219,20 +226,20 @@ function buildAnswer(v) {
   </div>`;
 }
 
-function buildGuess(v) {
+function buildVote(v) {
   return `
   <div class="screen">
-    <div class="round-bar"><span>Round ${v.round}</span><span>Find the real ${esc(v.subject)}</span></div>
+    <div class="round-bar"><span>Round ${v.round}</span><span>Vote for your favourite</span></div>
     <div class="card prompt small"><p class="prompt-text">${esc(v.prompt)}</p></div>
-    ${v.isSubject ? '<p class="fine">You are the subject. Watch them squirm.</p>' : ''}
     <ul class="answers">
       ${v.options.map((o, i) => `
-        <li><button class="answer-btn" data-act="guess" data-id="${esc(o.id)}" ${v.isSubject ? 'disabled' : ''}>
+        <li><button class="answer-btn ${o.mine ? 'mine' : ''}" data-act="vote" data-id="${esc(o.id)}" ${o.mine ? 'disabled' : ''}>
           <span class="idx">${String.fromCharCode(65 + i)}</span>
           <span>${esc(o.text)}</span>
+          ${o.mine ? '<span class="own-tag">yours</span>' : ''}
         </button></li>`).join('')}
     </ul>
-    ${v.myGuess ? '<p class="fine center">Locked in. Waiting for the rest…</p>' : ''}
+    ${v.myVote ? '<p class="fine center">Vote locked in. Waiting for the rest…</p>' : ''}
     <p class="fine" id="progress"></p>
     ${v.isHost ? '<button class="btn ghost small" data-act="skip">Reveal now</button>' : ''}
   </div>`;
@@ -245,27 +252,25 @@ function buildReveal(v) {
   <div class="screen">
     <div class="round-bar"><span>Round ${v.round}</span><span>Results</span></div>
     <div class="card prompt small"><p class="prompt-text">${esc(r.prompt)}</p></div>
-    <div class="truth">
-      <span class="label">The real answer from ${esc(v.subject)}</span>
-      <p>${esc(r.truthText)}</p>
-    </div>
     <ul class="answers reveal">
-      ${r.answers.map((a, i) => {
-        const isTruth = a.id === r.truthId;
-        const pickers = r.guesses.filter((g) => g.answerId === a.id);
-        return `<li class="${isTruth ? 'truth-row' : ''}">
-          <div class="ans-head"><span class="idx">${String.fromCharCode(65 + i)}</span><span class="txt">${esc(a.text)}</span></div>
+      ${r.answers.map((a, i) => `
+        <li class="${a.top ? 'top-row' : ''}">
+          <div class="ans-head">
+            <span class="idx">${String.fromCharCode(65 + i)}</span>
+            <span class="txt">${esc(a.text)}</span>
+          </div>
           <div class="ans-meta">
             <span class="author">${esc(a.authorName)}</span>
-            ${isTruth ? '<span class="badge truth">the truth</span>' : ''}
-            ${pickers.length ? `<span class="badge">${pickers.map((p) => esc(p.guesserName)).join(', ')}</span>` : ''}
+            ${a.top ? '<span class="badge top">most votes</span>' : ''}
+            <span class="badge">${a.voteCount} vote${a.voteCount === 1 ? '' : 's'}</span>
+            ${a.voters.length ? `<span class="badge quiet">${a.voters.map(esc).join(', ')}</span>` : ''}
           </div>
-        </li>`;
-      }).join('')}
+        </li>`).join('')}
     </ul>
     <div class="deltas">
-      ${r.deltas.filter((d) => d.points > 0).map((d) => `<span class="delta">${esc(d.name)} +${d.points}</span>`).join('')
-        || '<span class="fine">No points this round.</span>'}
+      ${r.deltas.length
+        ? r.deltas.map((d) => `<span class="delta">${esc(d.name)} +${d.points}</span>`).join('')
+        : '<span class="fine">No votes this round.</span>'}
     </div>
     <div class="mini-board">
       ${ranked.map((p) => `<div><span>${esc(p.name)}</span><span class="mono">${p.score}</span></div>`).join('')}
@@ -319,7 +324,7 @@ function createGame(name) {
   teardownPeer();
   game = {
     code: null, phase: 'lobby', round: 0, players: [], subjectIndex: -1,
-    prompt: '', answers: [], guesses: {}, reveal: null, usedPrompts: [],
+    prompt: '', answers: [], votes: {}, reveal: null, usedPrompts: [],
   };
   me = { role: 'host', name, id: null };
   hostId = null;
@@ -382,17 +387,17 @@ function onHostData(c, m) {
     const text = String(m.text || '').trim().slice(0, 120);
     if (!text) return;
     game.answers.push({ id: 'a' + (game.answers.length + 1), playerId: p.id, text });
-    if (everyoneAnswered()) toGuess();
+    if (everyoneAnswered()) toVote();
     else sync();
     return;
   }
 
-  if (m.t === 'guess' && game.phase === 'guess') {
-    const subject = game.players[game.subjectIndex];
-    if (p.id === subject.id) return;
-    if (!game.answers.some((a) => a.id === m.answerId)) return;
-    game.guesses[p.id] = m.answerId;
-    if (everyoneGuessed()) toReveal();
+  if (m.t === 'vote' && game.phase === 'vote') {
+    const target = game.answers.find((a) => a.id === m.answerId);
+    if (!target) return;
+    if (target.playerId === p.id) return;
+    game.votes[p.id] = m.answerId;
+    if (everyoneVoted()) toReveal();
     else sync();
   }
 }
@@ -416,6 +421,10 @@ function safeSend(c, msg) {
 
 /* ---------- game transitions ---------- */
 
+function nameOf(id) {
+  return game.players.find((p) => p.id === id)?.name || '?';
+}
+
 function connectedPlayers() {
   return game.players.filter((p) => p.connected);
 }
@@ -424,9 +433,9 @@ function everyoneAnswered() {
   return connectedPlayers().every((p) => game.answers.some((a) => a.playerId === p.id));
 }
 
-function everyoneGuessed() {
-  const subject = game.players[game.subjectIndex];
-  return connectedPlayers().every((p) => p.id === subject.id || game.guesses[p.id]);
+function everyoneVoted() {
+  const voters = connectedPlayers().filter((p) => game.answers.some((a) => a.playerId === p.id));
+  return voters.length > 1 && voters.every((p) => game.votes[p.id]);
 }
 
 function startGame() {
@@ -434,7 +443,7 @@ function startGame() {
   game.round = 1;
   game.subjectIndex = 0;
   game.answers = [];
-  game.guesses = {};
+  game.votes = {};
   game.reveal = null;
   game.usedPrompts = [];
   game.prompt = pickPrompt(game.players[0].name);
@@ -442,29 +451,33 @@ function startGame() {
   sync();
 }
 
-function toGuess() {
+function toVote() {
   game.answers = shuffle(game.answers);
-  game.guesses = {};
-  game.phase = 'guess';
+  game.votes = {};
+  game.phase = 'vote';
   sync();
 }
 
 function toReveal() {
-  const subject = game.players[game.subjectIndex];
-  const truth = game.answers.find((a) => a.playerId === subject.id);
-  if (!truth) return toast('The subject has no answer yet.');
+  const counts = {};
+  for (const answerId of Object.values(game.votes)) counts[answerId] = (counts[answerId] || 0) + 1;
+  const best = Math.max(0, ...Object.values(counts));
 
-  const deltas = [];
-  let fooled = 0;
-  for (const p of game.players) {
-    if (p.id === subject.id) continue;
-    const pick = game.guesses[p.id];
-    if (!pick) continue;
-    if (pick === truth.id) deltas.push({ id: p.id, name: p.name, points: POINTS_CORRECT });
-    else fooled++;
+  const scores = new Map();
+  for (const a of game.answers) {
+    scores.set(a.playerId, { id: a.playerId, name: nameOf(a.playerId), points: 0 });
   }
-  if (fooled > 0) deltas.push({ id: subject.id, name: subject.name, points: fooled * POINTS_PER_FOOL });
+  for (const a of game.answers) {
+    const entry = scores.get(a.playerId);
+    if (entry) entry.points += counts[a.id] || 0;
+  }
+  if (best > 0) {
+    for (const a of game.answers) {
+      if ((counts[a.id] || 0) === best) scores.get(a.playerId).points += 1;
+    }
+  }
 
+  const deltas = [...scores.values()].filter((d) => d.points > 0);
   for (const d of deltas) {
     const p = game.players.find((x) => x.id === d.id);
     if (p) p.score += d.points;
@@ -472,13 +485,15 @@ function toReveal() {
 
   game.reveal = {
     prompt: game.prompt,
-    truthId: truth.id,
-    truthText: truth.text,
     answers: game.answers.map((a) => ({
-      id: a.id, text: a.text, authorName: game.players.find((p) => p.id === a.playerId)?.name || '?',
-    })),
-    guesses: Object.entries(game.guesses).map(([pid, aid]) => ({
-      guesserName: game.players.find((p) => p.id === pid)?.name || '?', answerId: aid,
+      id: a.id,
+      text: a.text,
+      authorName: nameOf(a.playerId),
+      voteCount: counts[a.id] || 0,
+      top: best > 0 && (counts[a.id] || 0) === best,
+      voters: Object.entries(game.votes)
+        .filter(([, aid]) => aid === a.id)
+        .map(([pid]) => nameOf(pid)),
     })),
     deltas,
   };
@@ -490,7 +505,7 @@ function nextRound() {
   game.round += 1;
   game.subjectIndex = (game.subjectIndex + 1) % game.players.length;
   game.answers = [];
-  game.guesses = {};
+  game.votes = {};
   game.reveal = null;
   game.prompt = pickPrompt(game.players[game.subjectIndex].name);
   game.phase = 'answer';
@@ -498,13 +513,13 @@ function nextRound() {
 }
 
 function forceAdvance() {
-  if (game.phase === 'guess') return toReveal();
+  if (game.phase === 'vote') return toReveal();
   if (game.phase === 'answer') {
     const subject = game.players[game.subjectIndex];
     if (!game.answers.some((a) => a.playerId === subject.id)) {
       return toast("The subject hasn't answered yet.");
     }
-    return toGuess();
+    return toVote();
   }
 }
 
@@ -520,7 +535,7 @@ function resetToLobby() {
   game.round = 0;
   game.subjectIndex = -1;
   game.answers = [];
-  game.guesses = {};
+  game.votes = {};
   game.reveal = null;
   game.prompt = '';
   game.usedPrompts = [];
@@ -560,16 +575,16 @@ function viewFor(playerId) {
   if (g.phase === 'answer') {
     base.answered = g.answers.map((a) => a.playerId);
     base.youAnswered = base.answered.includes(playerId);
-    base.isSubject = !!subject && subject.id === playerId;
     return base;
   }
 
-  if (g.phase === 'guess') {
-    base.options = g.answers.map((a) => ({ id: a.id, text: a.text }));
-    base.myGuess = g.guesses[playerId] || null;
-    base.isSubject = !!subject && subject.id === playerId;
-    base.guessCount = Object.keys(g.guesses).length;
-    base.guessTotal = connectedPlayers().filter((p) => p.id !== subject.id).length;
+  if (g.phase === 'vote') {
+    base.options = g.answers.map((a) => ({
+      id: a.id, text: a.text, mine: a.playerId === playerId,
+    }));
+    base.myVote = g.votes[playerId] || null;
+    base.voteCount = Object.keys(g.votes).length;
+    base.voteTotal = g.answers.length;
     return base;
   }
 
@@ -613,7 +628,6 @@ function joinGame(name, code) {
         me.id = m.v.you;
         render(m.v);
       } else if (m.t === 'error') {
-        toast(m.msg);
         failJoin(m.msg);
       }
     });
@@ -687,8 +701,8 @@ async function act(name, ds) {
       send({ t: 'answer', text });
       break;
     }
-    case 'guess':
-      send({ t: 'guess', answerId: ds.id });
+    case 'vote':
+      send({ t: 'vote', answerId: ds.id });
       break;
     case 'start':
     case 'next':
@@ -704,15 +718,14 @@ async function act(name, ds) {
 
 app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el) return;
+  if (!el || el.disabled) return;
   act(el.dataset.act, el.dataset);
 });
 
 app.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  const el = e.target;
-  if (el.id === 'code') { e.preventDefault(); act('join', {}); }
-  if (el.id === 'name') { e.preventDefault(); document.getElementById('code')?.focus(); }
+  if (e.target.id === 'code') { e.preventDefault(); act('join', {}); }
+  if (e.target.id === 'name') { e.preventDefault(); document.getElementById('code')?.focus(); }
 });
 
 app.addEventListener('input', (e) => {

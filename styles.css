@@ -164,6 +164,28 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
 
 .fine { margin: 0; color: #7c8196; font-size: .8rem; text-align: center; }
 
+.rules {
+  background: rgba(255, 255, 255, .03);
+  border: 1px solid rgba(255, 255, 255, .07);
+  border-radius: 16px;
+  padding: .8rem 1rem;
+  font-size: .88rem;
+  color: #b8bdd0;
+}
+
+.rules summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #eef0f6;
+  list-style: none;
+}
+
+.rules summary::-webkit-details-marker { display: none; }
+.rules summary::after { content: ' +'; color: #ff6a4d; }
+.rules[open] summary::after { content: ' −'; }
+
+.rules ol { margin: .7rem 0 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .35rem; }
+
 /* ---------- lobby ---------- */
 
 .code-chip {
@@ -344,11 +366,21 @@ h2 {
 }
 
 .answer-btn:active { transform: scale(.985); }
-.answer-btn:disabled { opacity: .55; }
+.answer-btn:disabled { opacity: .5; }
 
 .answer-btn.picked {
   border-color: #ff6a4d;
   background: rgba(255, 106, 77, .14);
+}
+
+.answer-btn.mine { border-style: dashed; }
+
+.own-tag {
+  margin-left: auto;
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: #8b90a3;
 }
 
 .idx {
@@ -368,26 +400,6 @@ h2 {
 
 /* ---------- reveal ---------- */
 
-.truth {
-  background: linear-gradient(180deg, rgba(80, 220, 140, .16), rgba(80, 220, 140, .06));
-  border: 1px solid rgba(80, 220, 140, .35);
-  border-radius: 18px;
-  padding: 1rem;
-  text-align: center;
-}
-
-.truth .label {
-  display: block;
-  font-size: .72rem;
-  text-transform: uppercase;
-  letter-spacing: .1em;
-  color: #4ade80;
-  font-weight: 700;
-  margin-bottom: .35rem;
-}
-
-.truth p { margin: 0; font-size: 1.15rem; font-weight: 700; }
-
 .answers.reveal li {
   background: rgba(255, 255, 255, .035);
   border: 1px solid rgba(255, 255, 255, .07);
@@ -395,7 +407,7 @@ h2 {
   padding: .7rem .85rem;
 }
 
-.answers.reveal li.truth-row { border-color: rgba(80, 220, 140, .4); }
+.answers.reveal li.top-row { border-color: rgba(255, 200, 87, .45); }
 
 .ans-head { display: flex; gap: .6rem; align-items: flex-start; }
 .ans-head .txt { font-weight: 600; line-height: 1.35; }
@@ -419,7 +431,8 @@ h2 {
   color: #b8bdd0;
 }
 
-.badge.truth { background: rgba(80, 220, 140, .18); color: #4ade80; }
+.badge.top { background: rgba(255, 200, 87, .18); color: #ffc857; }
+.badge.quiet { background: transparent; color: #7c8196; }
 
 .deltas {
   display: flex;

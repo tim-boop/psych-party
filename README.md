@@ -1,7 +1,7 @@
 # Psych Party
 
-A free, ad-free browser party game. One person is the subject; everyone else writes a
-plausible answer, then the group guesses which one is really theirs. Fool people to score.
+A free, ad-free browser party game. A daft question is asked about one player, everyone
+writes an answer, then everyone votes for their favourite. There is no right answer.
 
 No installs, no accounts, no server bills.
 
@@ -12,8 +12,10 @@ No installs, no accounts, no server bills.
 3. Everyone else enters that code and joins (up to 10 players).
 4. Host taps **Start game**. Rounds rotate through players automatically.
 
-Scoring: **+100** for guessing the subject's real answer. The subject earns **+50** for
-every player they fool.
+Scoring, per round:
+
+- **+1** for every vote your answer receives.
+- **+1** for having the most votes (shared on a tie).
 
 ## How it works (and why it's free)
 
@@ -40,6 +42,8 @@ Costs: hosting $0 (Pages), signalling $0 (PeerJS public broker), NAT traversal $
 - A minority of mobile networks block direct WebRTC and need the TURN relay. If someone
   can't connect, a mobile hotspot usually fixes it.
 - iOS Safari may pause the tab in the background. Keep it foregrounded.
+- With exactly 2 players, both receive the "most votes" bonus every round, since each can
+  only vote for the other.
 
 ## Editing the questions
 
