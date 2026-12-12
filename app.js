@@ -1,25 +1,30 @@
 'use strict';
 
-/* Host-authoritative party game. The host browser owns state; players are
-   thin clients over a PeerJS data channel. No server, no backend.
+/* Host-authoritative party game over a public MQTT-over-WSS relay.
+   The host browser owns state; players publish actions and receive their own
+   view. No server, no accounts, no NAT traversal.
 
-   Identity is a per-tab token, not the peer id, so a refresh can re-attach to
-   the same seat. Host state snapshots to sessionStorage for resume. */
+   Topics:
+     <root>/<code>/in            players -> host (join, answer, vote, bye)
+     <root>/<code>/out/<token>   host -> one player (that player's view)
 
-const ICE = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+   Identity is a per-tab token, so a refresh re-attaches to the same seat. */
+
+const BROKERS = [
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt',
+  'wss://mqtt.eclipseprojects.io:443/mqtt',
 ];
 
+const TOPIC_ROOT = 'psychparty';
 const CODE_CHARS = '23456789abcdefghjkmnpqrstuvwxyz';
-const PREFIX = 'psych-';
+const CODE_LEN = 6;
 const MAX_PLAYERS = 10;
 const HOST_TOKEN = 'host';
 const RESUME_TTL = 12 * 3600 * 1000;
-const RECONNECT_WINDOW = 45000;
+const HEARTBEAT_MS = 8000;
+const HOST_SILENCE_MS = 20000;
+const JOIN_TIMEOUT_MS = 20000;
 
 const FALLBACK_PROMPTS = [
   "The worst thing to find in {player}'s fridge",
@@ -45,10 +50,10 @@ let deckOpen = false;
 let draft = '';
 let uiKey = '';
 
-let peer = null;
-let conn = null;
-const conns = new Map();
-let hostId = null;
+let broker = null;
+let heartTimer = null;
+let watchdogTimer = null;
+let lastHeard = 0;
 
 let me = null;
 let game = null;
@@ -56,10 +61,9 @@ let view = null;
 let wakeLock = null;
 let prefillCode = '';
 let createRounds = 5;
+let homeError = '';
 
 let sess = null;
-let connectGen = 0;
-let retryTimer = null;
 
 /* ---------- helpers ---------- */
 
@@ -108,7 +112,7 @@ function shuffle(arr) {
 
 function randomCode() {
   let s = '';
-  for (let i = 0; i < 4; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+  for (let i = 0; i < CODE_LEN; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
   return s;
 }
 
@@ -127,6 +131,94 @@ async function keepAwake() {
   try {
     if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
   } catch { /* denied or unsupported; game still works */ }
+}
+
+/* ---------- relay transport ---------- */
+
+const topicIn = (code) => `${TOPIC_ROOT}/${code}/in`;
+const topicOut = (code, token) => `${TOPIC_ROOT}/${code}/out/${token}`;
+
+function brokerOverride() {
+  try {
+    const p = new URLSearchParams(location.search).get('broker');
+    return p ? [p] : null;
+  } catch { return null; }
+}
+
+function connectRelay(extra, cb) {
+  if (typeof mqtt === 'undefined') return cb(new Error('relay unavailable'));
+  const urls = brokerOverride() || BROKERS;
+  const MAX_PASSES = 3;
+  let pass = 0;
+  let idx = 0;
+  let done = false;
+
+  const next = () => {
+    if (done) return;
+
+    if (idx >= urls.length) {
+      pass += 1;
+      idx = 0;
+      if (pass >= MAX_PASSES) {
+        done = true;
+        return cb(new Error('relay unreachable'));
+      }
+      return setTimeout(next, 700 * pass);
+    }
+
+    const url = urls[idx++];
+    let client;
+    try {
+      client = mqtt.connect(url, Object.assign({
+        connectTimeout: 8000,
+        reconnectPeriod: 2000,
+        clean: true,
+        clientId: 'pp' + Math.random().toString(16).slice(2, 12),
+      }, extra || {}));
+    } catch { return next(); }
+
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { client.end(true); } catch { /* gone */ }
+      next();
+    }, 9000);
+
+    client.on('connect', () => {
+      if (settled) return;
+      settled = true;
+      done = true;
+      clearTimeout(timer);
+      cb(null, client, url);
+    });
+
+    client.on('close', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { client.end(true); } catch { /* gone */ }
+      next();
+    });
+
+    client.on('error', () => { /* retried via close or timeout */ });
+  };
+
+  next();
+}
+
+function publish(topic, obj) {
+  if (!broker || !broker.connected) return;
+  try { broker.publish(topic, JSON.stringify(obj), { qos: 1 }); } catch { /* dropped */ }
+}
+
+function teardownRelay() {
+  clearInterval(heartTimer);
+  clearInterval(watchdogTimer);
+  if (broker) {
+    try { broker.removeAllListeners(); broker.end(true); } catch { /* gone */ }
+    broker = null;
+  }
 }
 
 /* ---------- rendering ---------- */
@@ -172,13 +264,17 @@ function progressText(v) {
   return '';
 }
 
+function roundLabel(v) {
+  return v.totalRounds > 0 ? `Round ${v.round} of ${v.totalRounds}` : `Round ${v.round}`;
+}
+
 function playersHtml(v) {
   return v.players.map((p) => `
     <li class="${p.connected ? '' : 'off'}">
       <span class="avatar" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
       <span class="pname">${esc(p.name)}${p.token === v.you ? ' <em>(you)</em>' : ''}</span>
       ${p.host ? '<span class="host-tag">host</span>' : ''}
-      ${p.connected ? '' : '<span class="off-tag">reconnecting</span>'}
+      ${p.connected ? '' : '<span class="off-tag">away</span>'}
     </li>`).join('');
 }
 
@@ -200,6 +296,7 @@ function buildHome() {
       <h1>Psych<span>Party</span></h1>
       <p class="tag">Everyone answers. Everyone votes. Funniest wins.</p>
     </header>
+    ${homeError ? `<p class="err">${esc(homeError)}</p>` : ''}
     <div class="card">
       <label class="field">
         <span>Your name</span>
@@ -212,7 +309,7 @@ function buildHome() {
       <button class="btn primary" data-act="create">Create a game</button>
       <div class="or"><span>or join one</span></div>
       <div class="row">
-        <input id="code" class="code-input" maxlength="4" placeholder="code" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
+        <input id="code" class="code-input" maxlength="${CODE_LEN}" placeholder="code" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
         <button class="btn" data-act="join">Join</button>
       </div>
     </div>
@@ -272,7 +369,7 @@ function buildLobby(v) {
     </div>
     <p class="warn">${v.isHost
       ? 'Keep this tab open — the game lives in it. A refresh now will resume it.'
-      : "Keep this tab open. If it drops, the game will try to reconnect you."}</p>
+      : 'You can refresh this tab without losing your seat.'}</p>
   </div>`;
 }
 
@@ -379,10 +476,6 @@ function buildFinal(v) {
   </div>`;
 }
 
-function roundLabel(v) {
-  return v.totalRounds > 0 ? `Round ${v.round} of ${v.totalRounds}` : `Round ${v.round}`;
-}
-
 function showHome() {
   view = null;
   uiKey = 'home';
@@ -396,125 +489,106 @@ function showReconnecting(msg) {
     <div class="reconnect">
       <div class="spinner"></div>
       <p>${esc(msg || 'Reconnecting…')}</p>
-      <p class="fine">The host may be refreshing. This can take a few seconds.</p>
+      <p class="fine">This usually takes a few seconds.</p>
       <button class="btn ghost small" data-act="giveUp">Leave game</button>
     </div>
   </div>`;
 }
 
-/* ---------- networking: host ---------- */
-
-function teardownPeer() {
-  if (peer) {
-    try { peer.removeAllListeners(); peer.destroy(); } catch { /* already gone */ }
-    peer = null;
-  }
-  conn = null;
-  conns.clear();
-}
+/* ---------- host ---------- */
 
 function createGame(name, totalRounds = 5) {
-  teardownPeer();
+  teardownRelay();
   game = {
     code: null, phase: 'lobby', round: 0, totalRounds, players: [], subjectIndex: -1,
     prompt: '', answers: [], votes: {}, reveal: null, usedPrompts: [],
   };
   me = { role: 'host', name, id: null };
-  hostId = null;
-  openHostPeer(randomCode(), 0, false);
+  showReconnecting('Opening the room…');
+
+  connectRelay({}, (err, client) => {
+    if (err) {
+      homeError = 'Could not reach the game relay. Check your connection and try again.';
+      showHome();
+      return;
+    }
+    broker = client;
+    game.code = randomCode();
+    game.players = [{ token: HOST_TOKEN, name, score: 0, connected: true }];
+    hostAttach(client, game.code);
+    try { history.replaceState(null, '', '#' + game.code); } catch { /* file:// */ }
+    sync();
+    startHeartbeat();
+  });
 }
 
 function resumeHost(saved) {
+  teardownRelay();
   game = saved.game;
   me = { role: 'host', name: saved.name, id: null };
-  hostId = null;
   for (const p of game.players) p.connected = p.token === HOST_TOKEN;
   showReconnecting('Bringing your game back…');
-  openHostPeer(game.code, 0, true);
-}
 
-function openHostPeer(code, attempt, isResume) {
-  if (peer) {
-    try { peer.removeAllListeners(); peer.destroy(); } catch { /* retry path */ }
-  }
-  hostId = null;
-  const id = PREFIX + code;
-
-  peer = new Peer(id, { config: { iceServers: ICE } });
-
-  peer.on('open', () => {
-    hostId = id;
-    me.id = id;
-    game.code = code;
-
-    const hp = game.players.find((p) => p.token === HOST_TOKEN);
-    if (hp) {
-      hp.peerId = id;
-      hp.connected = true;
-      hp.name = me.name;
-    } else {
-      game.players.push({ token: HOST_TOKEN, peerId: id, name: me.name, score: 0, connected: true });
+  connectRelay({}, (err, client) => {
+    if (err) {
+      homeError = 'Could not reach the game relay. Check your connection and try again.';
+      showHome();
+      return;
     }
-
-    try { history.replaceState(null, '', '#' + code); } catch { /* file:// */ }
+    broker = client;
+    hostAttach(client, game.code);
     sync();
-    if (isResume) toast('Game resumed — code ' + code);
-  });
-
-  peer.on('connection', (c) => {
-    conns.set(c.peer, c);
-    c.on('data', (m) => onHostData(c, m));
-    c.on('close', () => onHostClose(c));
-    c.on('error', () => { /* transport error; close follows */ });
-  });
-
-  peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* gone */ } });
-
-  peer.on('error', (err) => {
-    if (err.type === 'unavailable-id') {
-      // The old code is held briefly after a reload; retry before giving up.
-      if (attempt < 20) return setTimeout(() => openHostPeer(code, attempt + 1, isResume), 1200);
-      if (isResume) {
-        toast('Old code unavailable — starting a fresh lobby.');
-        game.phase = 'lobby';
-        game.subjectIndex = -1;
-        for (const p of game.players) p.connected = p.token === HOST_TOKEN;
-      }
-      return openHostPeer(randomCode(), 0, false);
-    }
-    if (err.type === 'peer-unavailable') return;
-    toast('Connection problem: ' + err.type);
+    startHeartbeat();
+    toast('Game resumed — code ' + game.code);
   });
 }
 
-function onHostData(c, m) {
-  if (!game) return;
+function hostAttach(client, code) {
+  client.subscribe(topicIn(code), { qos: 1 });
+  client.on('connect', () => client.subscribe(topicIn(code), { qos: 1 }));
+  client.on('message', (topic, buf) => {
+    if (topic !== topicIn(code)) return;
+    let m = null;
+    try { m = JSON.parse(buf.toString()); } catch { return; }
+    onHostMessage(m);
+  });
+}
 
-  if (m.t === 'join') {
-    const token = String(m.token || '').slice(0, 24) || playerToken();
+function onHostMessage(m) {
+  if (!game || !m || typeof m !== 'object') return;
+  const token = String(m.token || '').slice(0, 24);
+  if (!token) return;
+
+  if (m.k === 'join') {
     const name = String(m.name || '').trim().slice(0, 16) || 'Player';
     const existing = game.players.find((p) => p.token === token);
 
     if (existing) {
-      existing.peerId = c.peer;
       existing.connected = true;
       if (name) existing.name = name;
       sync();
       return;
     }
 
-    if (game.phase !== 'lobby') return safeSend(c, { t: 'error', msg: 'That game has already started.' });
-    if (game.players.length >= MAX_PLAYERS) return safeSend(c, { t: 'error', msg: 'That game is full.' });
+    if (game.phase !== 'lobby') return replyError(token, 'That game has already started.');
+    if (game.players.length >= MAX_PLAYERS) return replyError(token, 'That game is full.');
 
-    game.players.push({ token, peerId: c.peer, name, score: 0, connected: true });
+    game.players.push({ token, name, score: 0, connected: true });
     sync();
     return;
   }
 
-  const p = game.players.find((x) => x.peerId === c.peer);
+  const p = game.players.find((x) => x.token === token);
   if (!p) return;
 
-  if (m.t === 'answer' && game.phase === 'answer') {
+  if (m.k === 'bye') {
+    if (game.phase === 'lobby') game.players = game.players.filter((x) => x !== p);
+    else p.connected = false;
+    sync();
+    return;
+  }
+
+  if (m.k === 'answer' && game.phase === 'answer') {
     if (game.answers.some((a) => a.token === p.token)) return;
     const text = String(m.text || '').trim().slice(0, 120);
     if (!text) return;
@@ -524,7 +598,7 @@ function onHostData(c, m) {
     return;
   }
 
-  if (m.t === 'vote' && game.phase === 'vote') {
+  if (m.k === 'vote' && game.phase === 'vote') {
     const target = game.answers.find((a) => a.id === m.answerId);
     if (!target) return;
     if (target.token === p.token) return;
@@ -534,22 +608,29 @@ function onHostData(c, m) {
   }
 }
 
-function onHostClose(c) {
-  conns.delete(c.peer);
-  if (!game) return;
-  const p = game.players.find((x) => x.peerId === c.peer);
-  if (!p) return;
-
-  if (game.phase === 'lobby') {
-    game.players = game.players.filter((x) => x !== p);
-  } else {
-    p.connected = false;
-  }
-  sync();
+function replyError(token, msg) {
+  publish(topicOut(game.code, token), { k: 'error', msg });
 }
 
-function safeSend(c, msg) {
-  try { if (c.open) c.send(msg); } catch { /* peer vanished */ }
+function sync() {
+  if (!game) return;
+  for (const p of game.players) {
+    if (p.token === HOST_TOKEN) continue;
+    publish(topicOut(game.code, p.token), { k: 'view', v: viewFor(p.token) });
+  }
+  render(viewFor(HOST_TOKEN));
+  persist();
+}
+
+function startHeartbeat() {
+  clearInterval(heartTimer);
+  heartTimer = setInterval(() => {
+    if (!game || !broker || !broker.connected) return;
+    for (const p of game.players) {
+      if (p.token === HOST_TOKEN) continue;
+      publish(topicOut(game.code, p.token), { k: 'view', v: viewFor(p.token) });
+    }
+  }, HEARTBEAT_MS);
 }
 
 function persist() {
@@ -764,97 +845,81 @@ function viewFor(token) {
   return base;
 }
 
-function sync() {
-  if (!game) return;
-  for (const [pid, c] of conns) {
-    const p = game.players.find((x) => x.peerId === pid);
-    if (p) safeSend(c, { t: 'view', v: viewFor(p.token) });
-  }
-  render(viewFor(HOST_TOKEN));
-  persist();
-}
-
-/* ---------- networking: client ---------- */
+/* ---------- player ---------- */
 
 function startSession(code, name, isRejoin) {
   save('psych.session', { code, name });
   me = { role: 'player', name, id: null };
-  sess = { code, name, token: playerToken(), deadline: Date.now() + RECONNECT_WINDOW };
+  sess = { code, name, token: playerToken(), joined: false };
   draft = '';
-  showReconnecting(isRejoin ? 'Reconnecting to the game…' : 'Joining the game…');
-  openConn();
-}
+  view = null;
+  showReconnecting(isRejoin ? 'Reconnecting…' : 'Joining…');
 
-function openConn() {
-  const gen = ++connectGen;
-  const st = sess;
-  if (!st) return;
+  connectRelay({
+    will: {
+      topic: topicIn(code),
+      payload: JSON.stringify({ k: 'bye', token: sess.token }),
+      qos: 1,
+      retain: false,
+    },
+  }, (err, client) => {
+    if (err) return giveUp('Could not reach the game relay. Try again.');
+    broker = client;
 
-  teardownPeer();
+    const out = topicOut(code, sess.token);
+    const join = () => publish(topicIn(code), { k: 'join', token: sess.token, name });
 
-  peer = new Peer({ config: { iceServers: ICE } });
-
-  peer.on('open', () => {
-    if (gen !== connectGen) return;
-    conn = peer.connect(PREFIX + st.code, { reliable: true });
-
-    conn.on('open', () => {
-      if (gen !== connectGen) return;
-      st.deadline = Date.now() + RECONNECT_WINDOW;
-      conn.send({ t: 'join', name: st.name, token: st.token });
+    client.subscribe(out, { qos: 1 });
+    client.on('connect', () => { client.subscribe(out, { qos: 1 }); join(); });
+    client.on('message', (topic, buf) => {
+      if (topic !== out) return;
+      let m = null;
+      try { m = JSON.parse(buf.toString()); } catch { return; }
+      onClientData(m);
     });
 
-    conn.on('data', (m) => { if (gen === connectGen) onClientData(m); });
-    conn.on('close', () => { if (gen === connectGen) scheduleRetry(); });
-    conn.on('error', () => { if (gen === connectGen) scheduleRetry(); });
+    join();
+    startWatchdog();
+
+    setTimeout(() => {
+      if (sess && !sess.joined) giveUp('No game found with that code.');
+    }, JOIN_TIMEOUT_MS);
   });
-
-  peer.on('error', (err) => {
-    if (gen !== connectGen) return;
-    const fatal = err.type === 'unavailable-id';
-    if (fatal) return giveUp('Could not start a connection.');
-    scheduleRetry();
-  });
-
-  setTimeout(() => {
-    if (gen === connectGen && !(conn && conn.open)) scheduleRetry();
-  }, 8000);
-}
-
-function scheduleRetry() {
-  if (!sess) return;
-  if (Date.now() > sess.deadline) return giveUp('The host did not come back.');
-  connectGen++;
-  showReconnecting('Reconnecting to the game…');
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(openConn, 1500);
 }
 
 function onClientData(m) {
-  if (m.t === 'view') {
-    me.id = m.v.you;
-    if (sess) sess.deadline = Date.now() + RECONNECT_WINDOW;
+  if (m.k === 'view') {
+    if (sess) sess.joined = true;
+    lastHeard = Date.now();
     render(m.v);
-  } else if (m.t === 'error') {
+  } else if (m.k === 'error') {
     giveUp(m.msg);
   }
 }
 
+function startWatchdog() {
+  lastHeard = Date.now();
+  clearInterval(watchdogTimer);
+  watchdogTimer = setInterval(() => {
+    if (!sess) return;
+    if (Date.now() - lastHeard > HOST_SILENCE_MS) showReconnecting('Host not responding…');
+  }, 4000);
+}
+
 function giveUp(msg) {
   sess = null;
-  connectGen++;
-  clearTimeout(retryTimer);
-  teardownPeer();
+  teardownRelay();
   drop('psych.session');
+  homeError = msg || '';
   showHome();
-  if (msg) toast(msg);
 }
 
 /* ---------- actions ---------- */
 
 function send(m) {
-  if (me && me.role === 'host') onHostData({ peer: hostId, open: true, send() {} }, m);
-  else if (conn && conn.open) conn.send(m);
+  if (me && me.role === 'host') return onHostMessage(Object.assign({ token: HOST_TOKEN }, m));
+  if (!broker || !sess) return;
+  publish(topicIn(sess.code), Object.assign({ token: sess.token }, m));
 }
 
 function hostAct(action) {
@@ -880,6 +945,7 @@ async function act(name, ds) {
     case 'create': {
       const n = nameVal();
       if (!n) return toast('Enter your name first.');
+      homeError = '';
       createGame(n, createRounds);
       break;
     }
@@ -887,7 +953,8 @@ async function act(name, ds) {
       const n = nameVal();
       if (!n) return toast('Enter your name first.');
       const c = codeVal();
-      if (!/^[a-z0-9]{4}$/.test(c)) return toast('Enter the 4-letter game code.');
+      if (!new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(c)) return toast(`Enter the ${CODE_LEN}-character game code.`);
+      homeError = '';
       startSession(c, n, false);
       break;
     }
@@ -906,11 +973,11 @@ async function act(name, ds) {
       const text = (document.getElementById('answerText')?.value || '').trim();
       if (!text) return toast('Write something first.');
       draft = '';
-      send({ t: 'answer', text });
+      send({ k: 'answer', text });
       break;
     }
     case 'vote':
-      send({ t: 'vote', answerId: ds.id });
+      send({ k: 'vote', answerId: ds.id });
       break;
     case 'pickRounds': {
       createRounds = Number(ds.v) || 0;
@@ -1000,8 +1067,8 @@ async function init() {
   const savedRounds = load('psych.rounds');
   if (typeof savedRounds === 'number' && savedRounds >= 0) createRounds = savedRounds;
 
-  prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, 4);
-  if (!/^[a-z0-9]{4}$/.test(prefillCode)) prefillCode = '';
+  prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, CODE_LEN);
+  if (!new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(prefillCode)) prefillCode = '';
 
   const hostSaved = load('psych.host');
   if (hostSaved && hostSaved.game && hostSaved.game.code && Date.now() - (hostSaved.at || 0) < RESUME_TTL) {
@@ -1010,7 +1077,7 @@ async function init() {
   }
 
   const session = load('psych.session');
-  if (session && session.code && session.name && /^[a-z0-9]{4}$/.test(session.code)) {
+  if (session && session.code && session.name && new RegExp(`^[a-z0-9]{${CODE_LEN}}$`).test(session.code)) {
     startSession(session.code, session.name, true);
     return;
   }

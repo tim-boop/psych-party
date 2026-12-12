@@ -24,22 +24,37 @@ Scoring, per round:
 
 ## How it works (and why it's free)
 
-GitHub Pages only serves static files — there is no backend. The game gets around that by
-making the **host's browser the server**:
+GitHub Pages only serves static files — there is no backend. Instead of a server, the
+**host's browser is the authority** and everyone talks through a public MQTT relay over a
+plain WebSocket:
 
 ```
-Player 2 ─┐
-Player 3 ─┼──► HOST BROWSER  (game state, scores, question deck)
-Player 4 ─┘         ▲
-                    │  everyone loads the same static app from GitHub Pages
+  Player 2 ──┐
+  Player 3 ──┼── WSS ──►  public MQTT relay  ◄── WSS ── host browser (owns state)
+  Player 4 ──┘
 ```
 
-Players connect straight to the host over WebRTC data channels (PeerJS). The 4-letter code
-is the host's peer ID. Nothing is stored anywhere; state lives in the host tab and dies
-with it.
+The 6-character code namespaces the room's topics:
 
-Costs: hosting $0 (Pages), signalling $0 (PeerJS public broker), NAT traversal $0
-(Google STUN + a free TURN relay). No API keys, no billing account.
+```
+psychparty/<code>/in            players -> host (join, answer, vote, leave)
+psychparty/<code>/out/<token>   host -> one player (that player's view only)
+```
+
+**Why a relay and not peer-to-peer.** The first version used WebRTC, which needs NAT
+traversal. Every free TURN provider has since shut down (the one it used now resolves to a
+blackhole address), so anyone behind carrier-grade NAT could never connect. A WebSocket to
+a broker works on any network that allows HTTPS, so there is no NAT to traverse.
+
+Costs: $0 hosting (Pages), $0 relay (public broker, no account, no key), $0 everything else.
+
+**Privacy.** Messages pass through a third-party broker in plain text. The room code is the
+only secret — a 6-character code is impractical to guess, but this is a party game, not a
+secure channel. Don't put anything private in an answer.
+
+**Bring your own relay.** Point the app at any MQTT-over-WebSocket broker with
+`?broker=wss://your-broker:port/mqtt`. A tiny private broker removes the third-party hop and
+the public-broker reliability ceiling.
 
 ## Refreshes, drops and reconnects
 
@@ -62,10 +77,9 @@ host that never comes back within the retry window.
 ## Caveats
 
 - **Keep the host tab open.** Refreshing is survivable; closing is not.
-- A minority of mobile networks block direct WebRTC and need the TURN relay. If someone
-  can't connect, a mobile hotspot usually fixes it.
-- iOS Safari may pause the tab in the background. Keep it foregrounded.
-- A brand-new player cannot join once a round has started (rejoining an existing seat is
+- **Public brokers are best-effort.** There is no SLA. The app tries three in turn, but if
+  the relay is unreachable you'll get an explicit error rather than a spinner.
+- **A brand-new player cannot join once a round has started** (rejoining an existing seat is
   fine). Start over with **New game / new code** if someone arrives late.
 - With exactly 2 players, both receive the "most votes" bonus every round, since each can
   only vote for the other.
@@ -106,7 +120,7 @@ install.
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | Shell, loads PeerJS from CDN |
+| `index.html` | Shell, loads the MQTT client from CDN |
 | `app.js` | Game state machine, networking, rendering |
 | `styles.css` | Styling |
 | `questions.json` | Editable prompt deck |

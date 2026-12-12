@@ -101,9 +101,9 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
 
 .code-input {
   text-transform: lowercase;
-  letter-spacing: .35em;
+  letter-spacing: .2em;
   font-weight: 800;
-  font-size: 1.25rem;
+  font-size: 1.15rem;
   text-align: center;
 }
 
@@ -206,6 +206,18 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
   color: #8b90a3;
 }
 
+.err {
+  margin: 0;
+  font-size: .85rem;
+  line-height: 1.4;
+  text-align: center;
+  color: #ff8f7a;
+  background: rgba(255, 90, 60, .12);
+  border: 1px solid rgba(255, 90, 60, .3);
+  border-radius: 12px;
+  padding: .6rem .8rem;
+}
+
 .reconnect {
   display: flex;
   flex-direction: column;
@@ -274,10 +286,10 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
 
 .code-chip strong {
   display: block;
-  font-size: 2rem;
-  letter-spacing: .28em;
+  font-size: 1.8rem;
+  letter-spacing: .18em;
   font-weight: 800;
-  text-indent: .28em;
+  text-indent: .18em;
   color: #ffc857;
 }
 
