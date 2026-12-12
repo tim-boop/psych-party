@@ -8,9 +8,14 @@ No installs, no accounts, no server bills.
 ## Play
 
 1. Open the site on any device.
-2. One person enters a name and taps **Create a game**. They get a 4-letter code.
+2. One person enters a name, picks a **round count** (3, 5, 7, 10 or no limit), and taps
+   **Create a game**. They get a 4-letter code.
 3. Everyone else enters that code and joins (up to 10 players).
-4. Host taps **Start game**. Rounds rotate through players automatically.
+4. Host taps **Start game**. Rounds rotate through players automatically, and the game ends
+   itself after the last round.
+
+The host can change the round count in the lobby right up until the game starts. The
+subject always rotates, so everyone gets a turn being written about.
 
 Scoring, per round:
 
