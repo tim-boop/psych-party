@@ -17,6 +17,7 @@ const BROKERS = [
 ];
 
 const TOPIC_ROOT = 'shoutouts';
+const BUILD = 'v9';
 const CODE_LEN = 4;
 const CODE_WORDS = `able ache acid acre aged aide airy ally also alto amid arch area army arts atom aunt auto avid away axis
 baby back bake bald ball band bank bare barn base bass bath bead beak beam bean bear beat bell belt bend bent best bike bill bind bird bite blot blow blue blur boat body boil bold bolt bond bone book boom boot bore born boss both bout bowl brew brow bulb bulk bull bump burn bury bush bust busy byte
@@ -72,6 +73,8 @@ let defaultDeck = [];
 let categories = [];
 let selected = new Set();
 let openCats = new Set();
+let pickerFrom = 'home';
+let pickerOpen = false;
 let draft = '';
 let uiKey = '';
 
@@ -383,7 +386,7 @@ function buildHome() {
         <li>+1 point per vote received, and +1 for the most votes.</li>
       </ol>
     </details>
-    <p class="fine">Up to 10 players · no ads · runs in your browser</p>
+    <p class="fine">Up to 10 players · no ads · ${BUILD}</p>
   </div>`;
 }
 
@@ -410,6 +413,7 @@ function buildLobby(v) {
              <span>Rounds</span>
              <div class="segment">${roundsSegmentHtml(v.totalRounds, 'setRounds')}</div>
            </div>
+           <button class="btn small" data-act="picker">Choose questions · ${v.selectedCount}</button>
            <button class="btn primary" id="startBtn" data-act="start">Start game</button>
            <p class="fine">Need at least 2 players to start.</p>
            <button class="btn ghost small" data-act="newGame">New game / new word</button>`
@@ -529,8 +533,14 @@ function buildFinal(v) {
 
 /* ---------- question picker ---------- */
 
-function showPicker() {
-  if (game || sess) return;
+function showPicker(from) {
+  if (from === 'lobby') {
+    if (!game || game.phase !== 'lobby' || me?.role !== 'host') return;
+  } else if (game || sess) {
+    return;
+  }
+  pickerFrom = from;
+  pickerOpen = true;
   view = null;
   uiKey = 'picker';
   openCats = new Set();
@@ -574,7 +584,7 @@ function buildPicker() {
         </section>`;
       }).join('')}
     </div>
-    <button class="btn primary" data-act="home">Done</button>
+    <button class="btn primary" data-act="pickerDone">Done</button>
   </div>`;
 }
 
@@ -629,6 +639,7 @@ function toggleQuestion(ci, qi) {
 
 function showHome() {
   view = null;
+  pickerOpen = false;
   uiKey = 'home';
   app.innerHTML = buildHome();
 }
@@ -794,7 +805,7 @@ function sync() {
     if (p.token === HOST_TOKEN) continue;
     publish(topicOut(game.code, p.token), { k: 'view', v: viewFor(p.token) });
   }
-  render(viewFor(HOST_TOKEN));
+  if (!pickerOpen) render(viewFor(HOST_TOKEN));
   persist();
 }
 
@@ -989,6 +1000,7 @@ function viewFor(token) {
     isHost: token === HOST_TOKEN,
     totalRounds: g.totalRounds || 0,
     isLastRound: (g.totalRounds || 0) > 0 && g.round >= g.totalRounds,
+    selectedCount: selected.size,
     players: g.players.map((p) => ({
       token: p.token, name: p.name, score: p.score, connected: p.connected, host: p.token === HOST_TOKEN,
     })),
@@ -1148,9 +1160,15 @@ async function act(name, ds) {
       showConfirm('Leave the game? You will lose your seat.', () => giveUp());
       break;
     case 'picker':
-      showPicker();
+      showPicker(game && game.phase === 'lobby' ? 'lobby' : 'home');
+      break;
+    case 'pickerDone':
+      pickerOpen = false;
+      if (pickerFrom === 'lobby' && game) sync();
+      else showHome();
       break;
     case 'home':
+      pickerOpen = false;
       showHome();
       break;
     case 'selectAll':
