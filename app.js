@@ -307,16 +307,17 @@ function buildHome() {
         <span>Your name</span>
         <input id="name" maxlength="16" placeholder="e.g. Tim" autocomplete="nickname">
       </label>
+      <label class="field">
+        <span>Game code</span>
+        <input id="code" class="code-input" maxlength="${CODE_LEN}" placeholder="code" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
+      </label>
+      <button class="btn primary" data-act="join">Join game</button>
+      <div class="or"><span>or host one</span></div>
       <div class="field">
         <span>Rounds</span>
         <div class="segment">${roundsSegmentHtml(createRounds, 'pickRounds')}</div>
       </div>
-      <button class="btn primary" data-act="create">Create a game</button>
-      <div class="or"><span>or join one</span></div>
-      <div class="row">
-        <input id="code" class="code-input" maxlength="${CODE_LEN}" placeholder="code" autocapitalize="none" autocomplete="off" spellcheck="false" value="${esc(prefillCode)}">
-        <button class="btn" data-act="join">Join</button>
-      </div>
+      <button class="btn" data-act="create">Create a game</button>
     </div>
     <details class="rules">
       <summary>How to play</summary>
@@ -396,7 +397,8 @@ function buildAnswer(v) {
     <p class="fine" id="progress"></p>
     ${v.isHost ? `
       <button class="btn ghost small" data-act="skip">${v.subjectAnswered ? 'Skip to voting' : 'Skip this round'}</button>
-      <button class="btn ghost small" data-act="end">End game</button>` : ''}
+      <button class="btn ghost small" data-act="end">End game</button>`
+      : '<button class="btn small" data-act="leave">Leave game</button>'}
   </div>`;
 }
 
@@ -415,9 +417,10 @@ function buildVote(v) {
     </ul>
     ${v.myVote ? '<p class="fine center">Vote locked in. Waiting for the rest…</p>' : ''}
     <p class="fine" id="progress"></p>
-    ${v.isHost ? `
-      <button class="btn ghost small" data-act="skip">Reveal now</button>
-      <button class="btn ghost small" data-act="end">End game</button>` : ''}
+    ${v.isHost
+      ? `<button class="btn ghost small" data-act="skip">Reveal now</button>
+         <button class="btn ghost small" data-act="end">End game</button>`
+      : '<button class="btn small" data-act="leave">Leave game</button>'}
   </div>`;
 }
 
@@ -498,6 +501,31 @@ function showReconnecting(msg) {
       <button class="btn ghost small" data-act="giveUp">Leave game</button>
     </div>
   </div>`;
+}
+
+function showConfirm(message, onYes) {
+  const m = document.getElementById('modal');
+  if (!m) return;
+  m.innerHTML = `
+    <div class="overlay">
+      <div class="dialog">
+        <p>${esc(message)}</p>
+        <div class="dialog-actions">
+          <button class="btn" data-modal="no">No</button>
+          <button class="btn primary" data-modal="yes">Yes</button>
+        </div>
+      </div>
+    </div>`;
+  m.classList.add('open');
+  m._onYes = onYes;
+}
+
+function hideConfirm() {
+  const m = document.getElementById('modal');
+  if (!m) return;
+  m.classList.remove('open');
+  m.innerHTML = '';
+  m._onYes = null;
 }
 
 /* ---------- host ---------- */
@@ -932,13 +960,17 @@ function hostAct(action) {
   if (action === 'start') startGame();
   else if (action === 'next') nextRound();
   else if (action === 'skip') forceAdvance();
-  else if (action === 'end') endGame();
   else if (action === 'again') resetToLobby();
-  else if (action === 'newGame') {
-    const name = me.name;
-    const rounds = game.totalRounds;
-    drop('psych.host');
-    createGame(name, rounds);
+  else if (action === 'end') {
+    if (isLastRound()) return endGame();
+    showConfirm('Are you sure you want to end the game?', endGame);
+  } else if (action === 'newGame') {
+    showConfirm('Start a new game? Everyone will need the new code.', () => {
+      const name = me.name;
+      const rounds = game.totalRounds;
+      drop('psych.host');
+      createGame(name, rounds);
+    });
   }
 }
 
@@ -965,6 +997,9 @@ async function act(name, ds) {
     }
     case 'giveUp':
       giveUp();
+      break;
+    case 'leave':
+      showConfirm('Leave the game? You will lose your seat.', () => giveUp());
       break;
     case 'copy': {
       const code = view?.code || game?.code || '';
@@ -1034,6 +1069,19 @@ app.addEventListener('click', (e) => {
   if (!el || el.disabled) return;
   act(el.dataset.act, el.dataset);
 });
+
+const modalEl = document.getElementById('modal');
+if (modalEl) {
+  modalEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-modal]');
+    if (btn) {
+      if (btn.dataset.modal === 'yes' && typeof modalEl._onYes === 'function') modalEl._onYes();
+      hideConfirm();
+      return;
+    }
+    if (!e.target.closest('.dialog')) hideConfirm();
+  });
+}
 
 app.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
