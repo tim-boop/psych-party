@@ -170,68 +170,69 @@ function brokerOverride() {
 function connectRelay(extra, cb) {
   if (typeof mqtt === 'undefined') return cb(new Error('relay unavailable'));
 
-  const known = load('psych.broker');
-  const base = brokerOverride() || BROKERS;
-  const urls = known && base.includes(known) ? [known, ...base.filter((u) => u !== known)] : base;
+  const urls = (brokerOverride() || BROKERS).slice();
+  const opts = Object.assign({
+    connectTimeout: 8000,
+    reconnectPeriod: 2000,
+    clean: true,
+    clientId: 'pp' + Math.random().toString(16).slice(2, 12),
+  }, extra || {});
 
-  const MAX_PASSES = 1;
-  let pass = 0;
-  let idx = 0;
   let done = false;
+  let failed = 0;
+  const clients = [];
 
-  const next = () => {
+  const giveUpIfAllFailed = () => {
     if (done) return;
-
-    if (idx >= urls.length) {
-      pass += 1;
-      idx = 0;
-      if (pass >= MAX_PASSES) {
-        done = true;
-        return cb(new Error('relay unreachable'));
-      }
-      return setTimeout(next, 2000);
+    failed += 1;
+    if (failed >= urls.length) {
+      done = true;
+      cb(new Error('relay unreachable'));
     }
+  };
 
-    const url = urls[idx++];
+  for (const url of urls) {
     let client;
     try {
-      client = mqtt.connect(url, Object.assign({
-        connectTimeout: 8000,
-        reconnectPeriod: 2000,
-        clean: true,
-        clientId: 'pp' + Math.random().toString(16).slice(2, 12),
-      }, extra || {}));
-    } catch { return next(); }
+      client = mqtt.connect(url, Object.assign({}, opts));
+    } catch {
+      giveUpIfAllFailed();
+      continue;
+    }
+    clients.push(client);
 
     let settled = false;
-    const timer = setTimeout(() => {
+    let timer = null;
+
+    const lose = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       try { client.end(true); } catch { /* gone */ }
-      next();
-    }, 7000);
+      giveUpIfAllFailed();
+    };
+
+    timer = setTimeout(lose, 8000);
 
     client.on('connect', () => {
       if (settled) return;
       settled = true;
-      done = true;
       clearTimeout(timer);
-      save('psych.broker', url);
+      if (done) {
+        try { client.end(true); } catch { /* gone */ }
+        return;
+      }
+      done = true;
+      for (const other of clients) {
+        if (other === client) continue;
+        try { other.end(true); } catch { /* gone */ }
+      }
       cb(null, client, url);
     });
 
-    client.on('close', () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { client.end(true); } catch { /* gone */ }
-      next();
-    });
-
-    client.on('error', () => { /* retried via close or timeout */ });
-  };
-
-  next();
+    client.on('close', lose);
+    client.on('error', () => { /* surfaced via close or timeout */ });
+  }
 }
 
 function publish(topic, obj) {
