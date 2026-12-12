@@ -107,9 +107,31 @@ input::placeholder, textarea::placeholder { color: #5f6478; }
   text-align: center;
 }
 
-.row { display: flex; gap: .55rem; }
-.row .code-input { flex: 1; }
+.row { display: flex; gap: .55rem; }.row .code-input { flex: 1; }
 .row .btn { width: auto; flex: 0 0 34%; }
+
+.segment { display: flex; gap: .4rem; }
+
+.seg {
+  flex: 1;
+  font: inherit;
+  font-weight: 700;
+  font-size: .95rem;
+  padding: .55rem 0;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .04);
+  color: #c3c7d6;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background .15s, border-color .15s, color .15s;
+}
+
+.seg.on {
+  background: rgba(255, 106, 77, .16);
+  border-color: #ff6a4d;
+  color: #ffb9a8;
+}
 
 .or {
   display: flex;

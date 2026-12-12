@@ -55,6 +55,7 @@ let game = null;
 let view = null;
 let wakeLock = null;
 let prefillCode = '';
+let createRounds = 5;
 
 let sess = null;
 let connectGen = 0;
@@ -133,7 +134,7 @@ async function keepAwake() {
 function render(v) {
   if (!v) { showHome(); return; }
   view = v;
-  const key = [v.phase, v.round, v.youAnswered ? 1 : 0, v.myVote || ''].join(':');
+  const key = [v.phase, v.round, v.youAnswered ? 1 : 0, v.myVote || '', v.totalRounds || 0].join(':');
   if (key !== uiKey) {
     uiKey = key;
     app.innerHTML = build(v);
@@ -204,6 +205,10 @@ function buildHome() {
         <span>Your name</span>
         <input id="name" maxlength="16" placeholder="e.g. Tim" autocomplete="nickname">
       </label>
+      <div class="field">
+        <span>Rounds</span>
+        <div class="segment">${roundsSegmentHtml(createRounds, 'pickRounds')}</div>
+      </div>
       <button class="btn primary" data-act="create">Create a game</button>
       <div class="or"><span>or join one</span></div>
       <div class="row">
@@ -223,6 +228,11 @@ function buildHome() {
     ${deckEditorHtml()}
     <p class="fine">Up to 10 players · no ads · runs in your browser</p>
   </div>`;
+}
+
+function roundsSegmentHtml(selected, action) {
+  return [3, 5, 7, 10, 0].map((n) => `
+    <button class="seg ${selected === n ? 'on' : ''}" data-act="${action}" data-v="${n}">${n === 0 ? '∞' : n}</button>`).join('');
 }
 
 function deckEditorHtml() {
@@ -250,10 +260,15 @@ function buildLobby(v) {
       <h2>Players <span class="count" id="pcount"></span></h2>
       <ul class="players" id="players"></ul>
       ${v.isHost
-        ? `<button class="btn primary" id="startBtn" data-act="start">Start game</button>
+        ? `<div class="field">
+             <span>Rounds</span>
+             <div class="segment">${roundsSegmentHtml(v.totalRounds, 'setRounds')}</div>
+           </div>
+           <button class="btn primary" id="startBtn" data-act="start">Start game</button>
            <p class="fine">Need at least 2 players to start.</p>
            <button class="btn ghost small" data-act="newGame">New game / new code</button>`
-        : '<p class="waiting"><span class="dot"></span>Waiting for the host to start…</p>'}
+        : `<p class="waiting"><span class="dot"></span>Waiting for the host to start…</p>
+           <p class="fine">${v.totalRounds ? v.totalRounds + ' rounds' : 'No round limit'}</p>`}
     </div>
     <p class="warn">${v.isHost
       ? 'Keep this tab open — the game lives in it. A refresh now will resume it.'
@@ -264,7 +279,7 @@ function buildLobby(v) {
 function buildAnswer(v) {
   return `
   <div class="screen">
-    <div class="round-bar"><span>Round ${v.round}</span><span>About <b>${esc(v.subject)}</b></span></div>
+    <div class="round-bar"><span>${roundLabel(v)}</span><span>About <b>${esc(v.subject)}</b></span></div>
     <div class="card prompt"><p class="prompt-text">${esc(v.prompt)}</p></div>
     ${v.youAnswered ? `
       <div class="locked">
@@ -286,7 +301,7 @@ function buildAnswer(v) {
 function buildVote(v) {
   return `
   <div class="screen">
-    <div class="round-bar"><span>Round ${v.round}</span><span>Vote for your favourite</span></div>
+    <div class="round-bar"><span>${roundLabel(v)}</span><span>Vote for your favourite</span></div>
     <div class="card prompt small"><p class="prompt-text">${esc(v.prompt)}</p></div>
     <ul class="answers">
       ${v.options.map((o, i) => `
@@ -309,7 +324,7 @@ function buildReveal(v) {
   const ranked = [...v.players].sort((a, b) => b.score - a.score);
   return `
   <div class="screen">
-    <div class="round-bar"><span>Round ${v.round}</span><span>Results</span></div>
+    <div class="round-bar"><span>${roundLabel(v)}</span><span>Results</span></div>
     <div class="card prompt small"><p class="prompt-text">${esc(r.prompt)}</p></div>
     <ul class="answers reveal">
       ${r.answers.map((a, i) => `
@@ -335,9 +350,11 @@ function buildReveal(v) {
       ${ranked.map((p) => `<div><span>${esc(p.name)}</span><span class="mono">${p.score}</span></div>`).join('')}
     </div>
     ${v.isHost
-      ? `<button class="btn primary" data-act="next">Next round</button>
-         <button class="btn ghost small" data-act="end">End game</button>`
-      : '<p class="fine center">Waiting for the host…</p>'}
+      ? (v.isLastRound
+        ? '<button class="btn primary" data-act="end">Final scores</button>'
+        : `<button class="btn primary" data-act="next">Next round</button>
+           <button class="btn ghost small" data-act="end">End game</button>`)
+      : `<p class="fine center">${v.isLastRound ? 'That was the last round.' : 'Waiting for the host…'}</p>`}
   </div>`;
 }
 
@@ -360,6 +377,10 @@ function buildFinal(v) {
       ? '<button class="btn primary" data-act="again">Play again</button>'
       : '<p class="fine center">Waiting for the host…</p>'}
   </div>`;
+}
+
+function roundLabel(v) {
+  return v.totalRounds > 0 ? `Round ${v.round} of ${v.totalRounds}` : `Round ${v.round}`;
 }
 
 function showHome() {
@@ -392,10 +413,10 @@ function teardownPeer() {
   conns.clear();
 }
 
-function createGame(name) {
+function createGame(name, totalRounds = 5) {
   teardownPeer();
   game = {
-    code: null, phase: 'lobby', round: 0, players: [], subjectIndex: -1,
+    code: null, phase: 'lobby', round: 0, totalRounds, players: [], subjectIndex: -1,
     prompt: '', answers: [], votes: {}, reveal: null, usedPrompts: [],
   };
   me = { role: 'host', name, id: null };
@@ -626,7 +647,12 @@ function toReveal() {
   sync();
 }
 
+function isLastRound() {
+  return game.totalRounds > 0 && game.round >= game.totalRounds;
+}
+
 function nextRound() {
+  if (isLastRound()) return endGame();
   game.round += 1;
   game.subjectIndex = nextSubjectIndex();
   game.answers = [];
@@ -638,6 +664,10 @@ function nextRound() {
 }
 
 function skipRound() {
+  if (isLastRound()) {
+    toast('Last round skipped — ending game.');
+    return endGame();
+  }
   game.round += 1;
   game.subjectIndex = nextSubjectIndex();
   game.answers = [];
@@ -697,6 +727,8 @@ function viewFor(token) {
     round: g.round,
     you: token,
     isHost: token === HOST_TOKEN,
+    totalRounds: g.totalRounds || 0,
+    isLastRound: (g.totalRounds || 0) > 0 && g.round >= g.totalRounds,
     players: g.players.map((p) => ({
       token: p.token, name: p.name, score: p.score, connected: p.connected, host: p.token === HOST_TOKEN,
     })),
@@ -834,8 +866,9 @@ function hostAct(action) {
   else if (action === 'again') resetToLobby();
   else if (action === 'newGame') {
     const name = me.name;
+    const rounds = game.totalRounds;
     drop('psych.host');
-    createGame(name);
+    createGame(name, rounds);
   }
 }
 
@@ -847,7 +880,7 @@ async function act(name, ds) {
     case 'create': {
       const n = nameVal();
       if (!n) return toast('Enter your name first.');
-      createGame(n);
+      createGame(n, createRounds);
       break;
     }
     case 'join': {
@@ -878,6 +911,20 @@ async function act(name, ds) {
     }
     case 'vote':
       send({ t: 'vote', answerId: ds.id });
+      break;
+    case 'pickRounds': {
+      createRounds = Number(ds.v) || 0;
+      save('psych.rounds', createRounds);
+      for (const b of document.querySelectorAll('.seg[data-act="pickRounds"]')) {
+        b.classList.toggle('on', Number(b.dataset.v) === createRounds);
+      }
+      break;
+    }
+    case 'setRounds':
+      if (me?.role === 'host' && game && game.phase === 'lobby') {
+        game.totalRounds = Number(ds.v) || 0;
+        sync();
+      }
       break;
     case 'saveDeck': {
       const list = (document.getElementById('deckText')?.value || '')
@@ -949,6 +996,9 @@ async function init() {
   const savedDeck = load('psych.deck', localStorage);
   if (Array.isArray(savedDeck) && savedDeck.length) prompts = savedDeck;
   if (!prompts.length) prompts = defaultPrompts;
+
+  const savedRounds = load('psych.rounds');
+  if (typeof savedRounds === 'number' && savedRounds >= 0) createRounds = savedRounds;
 
   prefillCode = (location.hash.replace('#', '') || '').toLowerCase().slice(0, 4);
   if (!/^[a-z0-9]{4}$/.test(prefillCode)) prefillCode = '';
