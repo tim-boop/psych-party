@@ -1,0 +1,78 @@
+# Psych Party
+
+A free, ad-free browser party game. One person is the subject; everyone else writes a
+plausible answer, then the group guesses which one is really theirs. Fool people to score.
+
+No installs, no accounts, no server bills.
+
+## Play
+
+1. Open the site on any device.
+2. One person enters a name and taps **Create a game**. They get a 4-letter code.
+3. Everyone else enters that code and joins (up to 10 players).
+4. Host taps **Start game**. Rounds rotate through players automatically.
+
+Scoring: **+100** for guessing the subject's real answer. The subject earns **+50** for
+every player they fool.
+
+## How it works (and why it's free)
+
+GitHub Pages only serves static files — there is no backend. The game gets around that by
+making the **host's browser the server**:
+
+```
+Player 2 ─┐
+Player 3 ─┼──► HOST BROWSER  (game state, scores, question deck)
+Player 4 ─┘         ▲
+                    │  everyone loads the same static app from GitHub Pages
+```
+
+Players connect straight to the host over WebRTC data channels (PeerJS). The 4-letter code
+is the host's peer ID. Nothing is stored anywhere; state lives in the host tab and dies
+with it.
+
+Costs: hosting $0 (Pages), signalling $0 (PeerJS public broker), NAT traversal $0
+(Google STUN + a free TURN relay). No API keys, no billing account.
+
+## Caveats
+
+- **The host tab must stay open.** Closing it ends the game (the page warns you).
+- A minority of mobile networks block direct WebRTC and need the TURN relay. If someone
+  can't connect, a mobile hotspot usually fixes it.
+- iOS Safari may pause the tab in the background. Keep it foregrounded.
+
+## Editing the questions
+
+`questions.json` is a plain array of prompts. `{player}` is replaced with the subject's
+name at round time.
+
+```json
+[
+  "The worst thing to find in {player}'s fridge",
+  "{player}'s go-to karaoke song"
+]
+```
+
+Add, remove or rewrite freely. If the file fails to load, the app falls back to a built-in
+set of 12 prompts.
+
+## Deploy your own copy
+
+```bash
+git clone <your-fork>
+# edit questions.json
+git add -A && git commit -m "Update questions"
+git push
+```
+
+Pages redeploys automatically on every push to `main`. No build step, no dependencies to
+install.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `index.html` | Shell, loads PeerJS from CDN |
+| `app.js` | Game state machine, networking, rendering |
+| `styles.css` | Styling |
+| `questions.json` | Editable prompt deck |
