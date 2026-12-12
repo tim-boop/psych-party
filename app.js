@@ -16,7 +16,7 @@ const BROKERS = [
   'wss://mqtt.eclipseprojects.io:443/mqtt',
 ];
 
-const TOPIC_ROOT = 'psychparty';
+const TOPIC_ROOT = 'shoutouts';
 const CODE_LEN = 4;
 const CODE_WORDS = `able ache acid acre aged aide airy ally also alto amid arch area army arts atom aunt auto avid away axis
 baby back bake bald ball band bank bare barn base bass bath bead beak beam bean bear beat bell belt bend bent best bike bill bind bird bite blot blow blue blur boat body boil bold bolt bond bone book boom boot bore born boss both bout bowl brew brow bulb bulk bull bump burn bury bush bust busy byte
@@ -320,7 +320,7 @@ function buildHome() {
   return `
   <div class="screen">
     <header class="hero">
-      <h1>Psych<span>Party</span></h1>
+      <h1>Shout<span>outs</span></h1>
       <p class="tag">Everyone answers. Everyone votes. Funniest wins.</p>
     </header>
     ${homeError ? `<p class="err">${esc(homeError)}</p>` : ''}

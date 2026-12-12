@@ -1,4 +1,4 @@
-# Psych Party
+# Shoutouts
 
 A free, ad-free browser party game. A daft question is asked about one player, everyone
 writes an answer, then everyone votes for their favourite. There is no right answer.
@@ -37,8 +37,8 @@ plain WebSocket:
 The 4-letter word namespaces the room's topics:
 
 ```
-psychparty/<code>/in            players -> host (join, answer, vote, leave)
-psychparty/<code>/out/<token>   host -> one player (that player's view only)
+shoutouts/<code>/in            players -> host (join, answer, vote, leave)
+shoutouts/<code>/out/<token>   host -> one player (that player's view only)
 ```
 
 **Why a relay and not peer-to-peer.** The first version used WebRTC, which needs NAT
